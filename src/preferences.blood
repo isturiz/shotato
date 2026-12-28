@@ -1,0 +1,137 @@
+/// The window with the settings, made of the controls of macOS.
+namespace shotato
+
+pub struct Preferences {
+    pub window: Obj
+    priv login: Obj
+    priv history: Obj
+    priv folder: Obj
+    /// The buttons with the keys, one for each of `SHORTCUTS`.
+    priv keys: Vec<Obj>
+    /// The command that waits for its new keys.
+    pub waiting: Option<Command> = .None
+    priv spanish: bool
+}
+
+/// Who hears of a click, and how it's called.
+@derive(Copy)
+pub struct Hearer { pub target: Obj, pub action: Selector }
+
+priv const WIDTH: f64 = 480.0
+priv const HEIGHT: f64 = 524.0
+priv const LEFT_EDGE: f64 = 24.0
+priv const ROW: f64 = 32.0
+
+/// Puts a control at a place from the top left corner of the window, which counts from its bottom.
+priv fn place(window: Obj, control: Obj, r: Rect) needs { Desk } {
+    Desk.set_frame(control, Rect { y: HEIGHT - r.bottom(), ..r })
+    Desk.add_view(Desk.content(window), control)
+}
+
+priv fn heading(window: Obj, text: str, y: f64) needs { Mac, Desk } {
+    let label = Desk.label(Desk.label_class(), ns(text))
+    Desk.set_font(label, Mac.font(Mac.font_class(), 13.0, 0.4))
+    place(window, label, Rect { x: LEFT_EDGE, y, w: WIDTH - LEFT_EDGE * 2.0, h: 18.0 })
+}
+
+priv fn note(window: Obj, text: str, r: Rect) -> Obj needs { Mac, Desk } {
+    let label = Desk.label(Desk.label_class(), ns(text))
+    Desk.set_font(label, Mac.font(Mac.font_class(), 11.0, 0.0))
+    Desk.set_text_color(label, Desk.quiet_color(Mac.color_class()))
+    // Cut in the middle, where a path matters least.
+    Desk.set_cut(label, 5)
+    place(window, label, r)
+    label
+}
+
+priv fn button(window: Obj, h: Hearer, title: str, number: i64, r: Rect) -> Obj needs { Mac, Desk } {
+    let b = Desk.new_button(Desk.button_class(), ns(title), h.target, h.action)
+    Desk.set_tag(b, number)
+    place(window, b, r)
+    b
+}
+
+priv fn checkbox(window: Obj, h: Hearer, title: str, c: Command, y: f64) -> Obj needs { Mac, Desk } {
+    let b = Desk.new_box(Desk.button_class(), ns(title), h.target, h.action)
+    Desk.set_tag(b, c.number())
+    place(window, b, Rect { x: LEFT_EDGE, y, w: WIDTH - LEFT_EDGE * 2.0, h: 20.0 })
+    b
+}
+
+pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences needs { Mac, Desk } {
+    // With a title and a button to close it.
+    let window = Desk.init_window(Desk.alloc(Desk.window_class()), Rect { x: 0.0, y: 0.0, w: WIDTH, h: HEIGHT }, 1 | 2, 2, false)
+    Desk.set_released(window, false)
+    Desk.set_title(window, ns(if spanish { "Ajustes de Shotato" } else { "Shotato Settings" }))
+    Desk.center(window)
+
+    heading(window, if spanish { "General" } else { "General" }, 20.0)
+    let login = checkbox(window, h, if spanish { "Abrir al iniciar sesión" } else { "Open at login" }, .OpenAtLogin, 46.0)
+    let history = checkbox(window, h, if spanish { "Guardar un historial con las últimas $KEPT capturas" } else { "Keep a history of the last $KEPT captures" }, .KeepHistory, 74.0)
+    let _ = button(window, h, if spanish { "Vaciar historial…" } else { "Empty History…" }, Command.EmptyPast.number(), Rect { x: LEFT_EDGE, y: 100.0, w: 150.0, h: 28.0 })
+
+    heading(window, if spanish { "Guardar las capturas en" } else { "Save captures in" }, 142.0)
+    let folder = note(window, "", Rect { x: LEFT_EDGE, y: 166.0, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
+    let _ = button(window, h, if spanish { "Elegir carpeta…" } else { "Choose Folder…" }, Command.ChooseFolder.number(), Rect { x: LEFT_EDGE, y: 188.0, w: 150.0, h: 28.0 })
+    let _ = button(window, h, if spanish { "Usar la de macOS" } else { "Use macOS Folder" }, Command.SystemFolder.number(), Rect { x: LEFT_EDGE + 158.0, y: 188.0, w: 160.0, h: 28.0 })
+
+    heading(window, if spanish { "Atajos" } else { "Shortcuts" }, 232.0)
+    let keys: Vec<Obj> = []
+    for i in 0..SHORTCUTS.len() {
+        let y = 256.0 + i.to_f64() * ROW
+        let label = Desk.label(Desk.label_class(), ns(SHORTCUTS[i].title(spanish)))
+        place(window, label, Rect { x: LEFT_EDGE, y: y + 5.0, w: 250.0, h: 18.0 })
+        keys.push(button(window, h, "", NEW_KEYS + SHORTCUTS[i].number(), Rect { x: WIDTH - LEFT_EDGE - 170.0, y, w: 170.0, h: 28.0 }))
+    }
+    let under = 256.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
+    let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: LEFT_EDGE, y: under, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
+    let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: LEFT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
+
+    let p = Preferences { window, login, history, folder, keys, spanish }
+    p.refresh(s, [])
+    p
+}
+
+/// Shows the settings as they are. `refused` are the commands whose keys macOS didn't give.
+pub fn Preferences.refresh(p: Preferences, s: Settings, refused: Vec<Command>) needs { Mac, Desk } {
+    Desk.set_checked(p.login, if opens_at_login() { 1 } else { 0 })
+    Desk.set_checked(p.history, if s.keeps_history { 1 } else { 0 })
+    Desk.set_text(p.folder, ns(match s.folder {
+        .Some(path) => path.clone()
+        .None => "${system_folder()}  ·  macOS"
+    }))
+    for i in 0..SHORTCUTS.len() {
+        let c = SHORTCUTS[i]
+        let title = if p.waiting == .Some(c) { if p.spanish { "Pulsa las teclas…" } else { "Press the keys…" } } else if s.shortcut(c) is .Some(k) {
+            if refused.contains(c) { "${k.text()}  ⚠︎" } else { k.text() }
+        } else { "—" }
+        Desk.set_title(p.keys[i], ns(title))
+        let why = if p.spanish { "macOS no deja usar estas teclas. Puede que las tenga otra app." } else { "macOS doesn't let these keys be used. Another app may have them." }
+        Desk.set_tip(p.keys[i], ns(if refused.contains(c) { why } else { "" }))
+    }
+}
+
+pub fn Preferences.show(p: Preferences) needs { Desk } {
+    Desk.activate(app(), true)
+    Desk.show(p.window, .None)
+}
+
+/// What a key means while a command waits for its new ones.
+@derive(Eq, Show)
+pub enum Typed {
+    /// Leaves them as they were.
+    Never
+    /// The command will have no keys.
+    Nothing
+    Keys { shortcut: Shortcut }
+    /// It can't be a shortcut.
+    Bad
+}
+
+pub fn typed_keys(code: u32, flags: u64, alone: str) -> Typed {
+    let held = flags & (CONTROL | OPTION | SHIFT | COMMAND)
+    if held == 0 && code == ESCAPE.to_u32() { return .Never }
+    if held == 0 && (code == DELETE.to_u32() || code == FORWARD_DELETE.to_u32()) { return .Nothing }
+    let k = Shortcut { code, flags: held, name: key_name(code, alone) }
+    if k.is_good() { .Keys { shortcut: k } } else { .Bad }
+}

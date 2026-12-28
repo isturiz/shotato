@@ -73,13 +73,19 @@ pub fn displays() -> Vec<Display> needs { Mac, Screens } {
     out
 }
 
+/// The height of the first screen. AppKit counts from its bottom left corner, and everything here from its top left one.
+priv fn first_height() -> f64 needs { Screens } {
+    let all = Screens.screens(Screens.screen_class())
+    if Screens.count(all) == 0 { 0.0 } else { Screens.frame(Screens.at(all, 0)).h }
+}
+
+/// A place among the displays, as AppKit wants it for a window.
+pub fn to_appkit(r: Rect) -> Rect needs { Screens } { Rect { y: first_height() - r.bottom(), ..r } }
+
 /// Where the pointer is among the displays.
 pub fn pointer() -> Point needs { Screens } {
     let mouse = Screens.mouse(Screens.event_class())
-    let all = Screens.screens(Screens.screen_class())
-    // AppKit counts from the bottom left corner of the first screen.
-    let height = if Screens.count(all) == 0 { 0.0 } else { Screens.frame(Screens.at(all, 0)).h }
-    Point { x: mouse.x, y: height - mouse.y }
+    Point { x: mouse.x, y: first_height() - mouse.y }
 }
 
 /// The display with the pointer on it, or the nearest one. `None` when there are no displays.

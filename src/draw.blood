@@ -6,7 +6,7 @@ namespace shotato
 pub struct Canvas { priv context: Obj, priv height: f64 }
 
 /// Pixels as BGRA with the alpha multiplied in, which is what macOS draws fastest.
-priv const PIXELS: u32 = 8194
+pub const PIXELS: u32 = 8194
 
 /// A clear canvas for `area`, which keeps its places: what is drawn at the corner of `area` ends in the corner of the picture. Colors are those of `like`, or sRGB. `None` when there is no memory for it.
 pub fn Canvas.open(area: Rect, scale: f64, like: Option<Obj>) -> Option<Canvas> needs { Mac, std.Unsafe } {
@@ -262,6 +262,8 @@ priv fn Button.symbol(b: Button) -> str {
         .Paint { .. } => ""
         .Undo => "arrow.uturn.backward"
         .Read => "text.viewfinder"
+        .Scroll => "arrow.up.and.down.text.horizontal"
+        .Pin => "pin"
         .Save => "square.and.arrow.down"
         .Copy => "doc.on.doc"
         .Close => "xmark"
@@ -292,7 +294,7 @@ pub fn Canvas.bar(c: Canvas, s: Session) needs { Mac } {
             continue
         }
         if place.button == (Button.Use { tool: s.tool }) { c.fill(place.area.grow(-1.0), 7.0, CHOSEN, 1.0) }
-        let off = place.button == .Undo && s.before.is_empty()
+        let off = (place.button == .Undo && s.before.is_empty()) || (place.button == .Scroll && !s.marks.is_empty())
         c.symbol(place.button.symbol(), middle, 14.0, WHITE, if off { 0.35 } else { 1.0 })
     }
 }

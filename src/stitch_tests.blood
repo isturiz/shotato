@@ -1,0 +1,109 @@
+namespace shotato
+
+priv const W: u64 = 96
+
+/// A row of a page: text-like marks that differ from row to row, with blank rows between lines.
+priv fn page_row(y: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let line = y / 12
+    let ink = y % 12 < 8 && line % 7 != 6
+    for x in 0..W {
+        let seed = (line * 7919 + (x / 5) * 104729 + (y % 12) * 31) % 97
+        let v: u8 = if ink && seed % 3 == 0 { 40 } else { 240 }
+        out.append_copy([v, v, v, 255])
+    }
+    out
+}
+
+/// What is seen of the page from row `top`, with a header and a footer that stay.
+priv fn view_of(top: u64, height: u64, head: u64, foot: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..height {
+        if y < head || y >= height - foot {
+            for x in 0..W { let v: u8 = if (x / 7 + y / 3) % 2 == 0 { 90 } else { 160 }; out.append_copy([v, v, v, 255]) }
+        } else { out.append_copy(page_row(top + y)) }
+    }
+    out
+}
+
+/// Whether the result is the page from its start, with one header and one footer.
+priv fn is_page(s: Stitch, end: u64, head: u64, foot: u64) -> bool {
+    if s.rows() != end + foot { return false }
+    let all = s.result()
+    let row = W * 4
+    for y in head..end { if all[y * row..(y + 1) * row] != page_row(y).view_of() { return false } }
+    all[end * row..(end + foot) * row] == view_of(0, 200, 0, foot)[(200 - foot) * row..200 * row]
+}
+
+test "a page that goes down grows, row by row what was missing" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 0, 0))
+    assert s.add(view_of(0, 200, 0, 0)) == .Still
+    assert s.add(view_of(37, 200, 0, 0)) == .Grown { rows: 37 }
+    assert s.add(view_of(150, 200, 0, 0)) == .Grown { rows: 113 }
+    assert is_page(s, 350, 0, 0)
+}
+
+test "going back adds nothing, and going on again adds only what is new" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 0, 0))
+    let _ = s.add(view_of(100, 200, 0, 0))
+    assert s.add(view_of(60, 200, 0, 0)) == .Known
+    assert s.add(view_of(20, 200, 0, 0)) == .Known
+    assert s.add(view_of(130, 200, 0, 0)) == .Grown { rows: 30 }
+    assert is_page(s, 330, 0, 0)
+}
+
+test "a header and a footer that stay are there once" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 24, 18))
+    for top in [30u64, 75, 140, 141, 220] {
+        // Blank rows above the footer look like a part of it, so a small step may add nothing yet.
+        let now = s.add(view_of(top, 200, 24, 18))
+        assert now is .Grown { .. } || (top == 141 && now == .Known)
+    }
+    assert is_page(s, 220 + 200 - 18, 24, 18)
+}
+
+test "too fast loses the way, and scrolling back finds it again" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 0, 0))
+    assert s.add(view_of(900, 200, 0, 0)) == .Lost
+    assert s.rows() == 200
+    assert s.add(view_of(120, 200, 0, 0)) == .Grown { rows: 120 }
+    assert is_page(s, 320, 0, 0)
+}
+
+test "a plain page says nothing about how far it went" {
+    let plain = Vec.filled<u8>(W * 200 * 4, 250)
+    let s = Stitch.start(W, 200, plain)
+    assert s.add(plain) == .Still
+    // Only two rows changed.
+    let other = plain.clone()
+    for x in 0..W * 4 { other[100 * W * 4 + x] = if x % 40 < 20 { 0 } else { 250 } }
+    assert s.add(other) == .Lost
+    assert s.rows() == 200
+}
+
+test "smooth edges that change a little don't matter" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 0, 0))
+    let next = view_of(50, 200, 0, 0)
+    for i in 0..next.len() { if i % 5 == 0 && next[i] > 3 { next[i] -= 3 } }
+    assert s.add(next) == .Grown { rows: 50 }
+}
+
+test "it stops growing at some point" {
+    let s = Stitch.start(W, 200, view_of(0, 200, 0, 0))
+    let top = 0u64
+    let last: Joined = .Still
+    while last != .Full && top < TALLEST * 2 { top += 150; last = s.add(view_of(top, 200, 0, 0)) }
+    assert last == .Full
+    assert s.rows() <= TALLEST
+}
+
+test "the panel for scrolling stays on the display, beside the selection when it can" {
+    let display = Rect { x: -100.0, y: 0.0, w: 1000.0, h: 700.0 }
+    for selection in [Rect { x: 0.0, y: 50.0, w: 400.0, h: 600.0 }, Rect { x: 500.0, y: 50.0, w: 390.0, h: 600.0 }, display, Rect { x: -100.0, y: 0.0, w: 300.0, h: 90.0 }] {
+        let s = sheet_for(selection, display)
+        assert s.area.intersect(display) == s.area
+        assert s.finish.intersect(s.area) == s.finish && s.cancel.intersect(s.area) == s.cancel
+        assert s.finish.intersect(s.cancel).is_empty()
+        if selection != display { assert s.area.intersect(selection).is_empty() }
+    }
+}

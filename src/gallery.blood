@@ -17,9 +17,9 @@ pub struct Gallery {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Wish { Redraw, Copy, Save, Forget, Close }
+pub enum Wish { Redraw, Copy, Save, Pin, Forget, Close }
 
-priv const SCROLLED: u64 = 22
+pub const SCROLLED: u64 = 22
 /// How far to scroll for the next picture.
 priv const NOTCH: f64 = 40.0
 
@@ -48,7 +48,7 @@ pub fn Gallery.show(mut g: Gallery) needs { Desk } {
 }
 
 pub fn Gallery.close(mut g: Gallery) needs { Mac, Desk } {
-    free_escape(g.escape)
+    free_key(g.escape)
     Desk.hide(g.window, .None)
     Desk.release(g.window)
     for picture in g.small.values_view() { if picture is .Some(p) { Mac.release_cf(p) } }
@@ -103,7 +103,7 @@ priv fn Gallery.draw(g: Gallery, c: Canvas, area: Rect, screen: Size) needs { Ma
         }
         c.centered(when_of(g.names[i]), Rect { x: tile.x, y: tile.bottom() - 25.0, w: tile.w, h: 20.0 }, digits_ink(11.0, 0.0, if is_chosen { WHITE } else { quiet }))
     }
-    let keys = if g.spanish { "↩ copiar     ⌘S guardar     ⌫ borrar     esc cerrar" } else { "↩ copy     ⌘S save     ⌫ delete     esc close" }
+    let keys = if g.spanish { "↩ copiar     ⌘S guardar     P fijar     ⌫ borrar     esc cerrar" } else { "↩ copy     ⌘S save     P pin     ⌫ delete     esc close" }
     let place = "${g.strip.chosen + 1} / ${g.names.len()}"
     c.centered("$place     $keys", Rect { x: area.x, y: area.bottom() - 32.0, w: area.w, h: 22.0 }, digits_ink(11.0, 0.0, quiet))
 }
@@ -156,6 +156,7 @@ priv fn Gallery.hear_key(mut g: Gallery, event: Obj) -> Option<Wish> needs { Des
     if g.names.is_empty() { return .Some(.Redraw) }
     if code == RETURN || code == ENTER || (command && key == "c") { return .Some(.Copy) }
     if command && key == "s" { return .Some(.Save) }
+    if key == "p" { return .Some(.Pin) }
     if code == DELETE || code == FORWARD_DELETE { return .Some(.Forget) }
     if code == LEFT { g.strip.step(-1) }
     if code == RIGHT { g.strip.step(1) }

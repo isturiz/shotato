@@ -67,7 +67,6 @@ pub extern service Desk {
     @objc("new") fn make(cls: Obj) -> Obj
     @objc("release") fn release(o: Obj)
     @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move area: Rect, style: u64, backing: u64, later: bool) -> Obj
-    @objc("setFrame:display:") fn set_window_frame(w: Obj, move f: Rect, now: bool)
     @objc("setLevel:") fn set_level(w: Obj, level: i64)
     @objc("setCollectionBehavior:") fn set_behavior(w: Obj, flags: u64)
     @objc("setReleasedWhenClosed:") fn set_released(w: Obj, on: bool)
@@ -88,6 +87,10 @@ pub extern service Desk {
     @objc("addSublayer:") fn add_layer(l: Obj, below: Obj)
     @objc("setFrame:") fn set_frame(o: Obj, move f: Rect)
     @objc("setContents:") fn set_contents(l: Obj, picture: Option<Obj>)
+    @objc("setIgnoresMouseEvents:") fn let_clicks_through(w: Obj, on: bool)
+    @objc("orderFrontRegardless") fn show_quietly(w: Obj)
+    @objc("setCornerRadius:") fn set_corners(l: Obj, by: f64)
+    @objc("setAutoresizingMask:") fn set_resizing(l: Obj, how: u32)
     @objc("setContentsScale:") fn set_contents_scale(l: Obj, scale: f64)
     @objc("setBackgroundColor:") fn set_fill(l: Obj, color: Obj)
     @objc("setBorderColor:") fn set_border(l: Obj, color: Obj)
@@ -144,6 +147,43 @@ pub extern service Desk {
     @objc("unregisterAndReturnError:") fn stay_closed(o: Obj, error: u64) -> bool
     @objc("setMenu:") fn set_menu(item: Obj, m: Obj)
 
+    @objc("setSubmenu:") fn set_submenu(l: Obj, m: Obj)
+    @objc("setMainMenu:") fn set_main_menu(app: Obj, m: Obj)
+    @objc("setKeyEquivalent:") fn set_line_key(l: Obj, key: Obj)
+    @objc("orderFrontStandardAboutPanelWithOptions:") fn show_about(app: Obj, how: Obj)
+    @objc_class("NSAttributedString") fn styled_class() -> Obj
+    @objc("initWithString:attributes:") fn init_styled(s: Obj, text: Obj, how: Obj) -> Obj
+    @objc_class("NSMutableParagraphStyle") fn paragraph_class() -> Obj
+    @c_symbol("NSParagraphStyleAttributeName") fn paragraph_key() -> std.ffi.Ptr<Obj>
+
+    // Controls
+    @objc_class("NSWindow") fn window_class() -> Obj
+    @objc("setTitle:") fn set_title(o: Obj, title: Obj)
+    @objc("center") fn center(w: Obj)
+    @objc("isVisible") fn is_shown(w: Obj) -> bool
+    @objc("close") fn close(w: Obj)
+    @objc_class("NSTextField") fn label_class() -> Obj
+    @objc("labelWithString:") fn label(cls: Obj, text: Obj) -> Obj
+    @objc("setStringValue:") fn set_text(o: Obj, text: Obj)
+    @objc("setAlignment:") fn set_alignment(o: Obj, how: i64)
+    @objc("setLineBreakMode:") fn set_cut(o: Obj, how: u64)
+    @objc("secondaryLabelColor") fn quiet_color(cls: Obj) -> Obj
+    @objc_class("NSButton") fn button_class() -> Obj
+    @objc("buttonWithTitle:target:action:") fn new_button(cls: Obj, title: Obj, to: Obj, action: Selector) -> Obj
+    @objc("checkboxWithTitle:target:action:") fn new_box(cls: Obj, title: Obj, to: Obj, action: Selector) -> Obj
+    @objc_class("NSOpenPanel") fn chooser_class() -> Obj
+    @objc("openPanel") fn chooser(cls: Obj) -> Obj
+    @objc("setCanChooseFiles:") fn choose_files(p: Obj, on: bool)
+    @objc("setCanChooseDirectories:") fn choose_folders(p: Obj, on: bool)
+    @objc("setCanCreateDirectories:") fn make_folders(p: Obj, on: bool)
+    @objc("URL") fn chosen_url(p: Obj) -> Option<Obj>
+    @objc("path") fn path_of(url: Obj) -> Option<Obj>
+    @objc("charactersByApplyingModifiers:") fn key_alone(e: Obj, flags: u64) -> Option<Obj>
+    @objc("clickCount") fn clicks(e: Obj) -> i64
+    @objc("setMovableByWindowBackground:") fn move_by_picture(w: Obj, on: bool)
+    @objc("setFrame:display:") fn set_window_frame(w: Obj, move f: Rect, now: bool)
+    @objc("frame") fn frame_of(w: Obj) -> Rect
+
     // Clipboard and files
     @objc_class("NSPasteboard") fn board_class() -> Obj
     @objc("generalPasteboard") fn board(cls: Obj) -> Obj
@@ -156,6 +196,9 @@ pub extern service Desk {
     fn read_image(r: Obj, i: u64, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateImageAtIndex"
     @objc_class("NSUserDefaults") fn defaults_class() -> Obj
     @objc("initWithSuiteName:") fn defaults_of(d: Obj, name: Obj) -> Option<Obj>
+    @objc("standardUserDefaults") fn standard_defaults(cls: Obj) -> Obj
+    @objc("setObject:forKey:") fn set_setting(d: Obj, value: Obj, key: Obj)
+    @objc("removePersistentDomainForName:") fn forget_settings(d: Obj, name: Obj)
     @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
     @objc("stringByExpandingTildeInPath") fn full_path(s: Obj) -> Obj
     @objc_class("NSDateFormatter") fn date_format_class() -> Obj
@@ -186,48 +229,55 @@ pub enum Command {
     Everything
     /// Like `Portion`, but copies at once.
     Quick
+    /// Selects a portion, and then takes what is scrolled through it.
+    Scroll
     Words
     Past
     EmptyPast
-    OpenAtLogin
+    Preferences
+    About
     Quit
+    // In the settings
+    OpenAtLogin
+    KeepHistory
+    ChooseFolder
+    SystemFolder
+    FirstShortcuts
+    // On a pinned picture
+    PinCopy
+    PinSave
+    PinClose
+    PinCloseAll
     /// Escape, while something is open.
     Cancel
+    /// Return, while a page is scrolled.
+    Finish
 }
 
-pub const COMMANDS: [Command; 9] = [.Portion, .Everything, .Quick, .Words, .Past, .EmptyPast, .OpenAtLogin, .Quit, .Cancel]
+/// All of them. The number of a command is its place here, and 0 is none.
+pub const COMMANDS: [Command; 21] = [
+    .Portion, .Everything, .Quick, .Scroll, .Words, .Past, .EmptyPast, .Preferences, .About, .Quit
+    .OpenAtLogin, .KeepHistory, .ChooseFolder, .SystemFolder, .FirstShortcuts
+    .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish
+]
 
 pub fn Command.number(c: Command) -> i64 {
-    match c {
-        .Portion => 1, .Words => 2, .Quit => 3, .Cancel => 4, .Everything => 5
-        .Quick => 6, .Past => 7, .EmptyPast => 8, .OpenAtLogin => 9
-    }
+    for i in 0..COMMANDS.len() { if COMMANDS[i] == c { return i.to_i64() + 1 } }
+    0
 }
 
-/// Its letter with Option and Shift, and the code of that key.
-pub fn Command.shortcut(c: Command) -> Option<(str, u32)> {
-    match c {
-        .Portion => .Some(("x", 7)), .Everything => .Some(("f", 3)), .Quick => .Some(("s", 1))
-        .Words => .Some(("t", 17)), .Past => .Some(("h", 4))
-        .EmptyPast | .OpenAtLogin | .Quit | .Cancel => .None
-    }
-}
+pub fn Command.from_number(n: i64) -> Option<Command> { if n >= 1 && n <= COMMANDS.len().to_i64() { .Some(COMMANDS[(n - 1).to_u64()]) } else { .None } }
 
-pub fn Command.from_number(n: i64) -> Option<Command> {
-    for c in COMMANDS { if c.number() == n { return .Some(c) } }
-    .None
-}
+/// Added to the number of a command, it asks for new keys for it.
+pub const NEW_KEYS: i64 = 100
 
 /// The commands that come from menus and shortcuts go through the queue of events, so that all state stays in the main loop.
 pub fn tell(n: i64) needs { Mac, Screens, Desk } {
     Desk.post(app(), Desk.own_event(Screens.event_class(), OWN_EVENT, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, OWN_SUBTYPE, n, 0), false)
 }
 
-/// The command in an event, if it's one of ours.
-pub fn command_in(event: Obj) -> Option<Command> needs { Desk } {
-    if Desk.kind(event) != OWN_EVENT || Desk.subtype(event) != OWN_SUBTYPE { return .None }
-    Command.from_number(Desk.data(event))
-}
+/// The number in an event that `tell` made.
+pub fn told(event: Obj) -> Option<i64> needs { Desk } { if Desk.kind(event) == OWN_EVENT && Desk.subtype(event) == OWN_SUBTYPE { .Some(Desk.data(event)) } else { .None } }
 
 @c_fn("shotato_menu_chosen")
 pub fn on_menu_chosen(_this: Obj, _s: Selector, line: Obj) { provide { Mac, Screens, Desk } { tell(Desk.tag(line)) } }
@@ -255,23 +305,16 @@ pub fn on_hot_key(_next: u64, event: Obj, _data: u64) -> i32 {
 
 pub fn app() -> Obj needs { Desk } { Desk.shared_app(Desk.app_class()) }
 
-/// Shift and Option, as Carbon counts them.
-priv const SHIFT_OPTION: u32 = 0x0200 | 0x0800
-
-/// Makes ⌥⇧ with the key `code` give `c` from any app. Says `false` when another app has it.
-pub fn add_shortcut(code: u32, c: Command) -> bool needs { Desk } {
+/// Makes keys give a command from any app. `None` when macOS doesn't let them.
+pub fn add_shortcut(code: u32, flags: u32, c: Command) -> Option<u64> needs { Desk } {
     let key: u64 = 0
-    Desk.add_hot_key(code, SHIFT_OPTION, HotKey { owner: OWNER, id: c.number().to_u32() }, Desk.hot_key_target(), 0, mut key) == 0
+    if Desk.add_hot_key(code, flags, HotKey { owner: OWNER, id: c.number().to_u32() }, Desk.hot_key_target(), 0, mut key) == 0 { .Some(key) } else { .None }
 }
 
-/// Escape cancels, whichever window has the keyboard: macOS may give it to a question of its own that a capture covers. It's taken only until `free_escape`.
-pub fn take_escape() -> Option<u64> needs { Desk } {
-    let key: u64 = 0
-    let id = HotKey { owner: OWNER, id: Command.Cancel.number().to_u32() }
-    if Desk.add_hot_key(53, 0, id, Desk.hot_key_target(), 0, mut key) == 0 { .Some(key) } else { .None }
-}
+/// Escape cancels, whichever window has the keyboard: macOS may give it to a question of its own that a capture covers. It's taken only until `free_key`.
+pub fn take_escape() -> Option<u64> needs { Desk } { add_shortcut(53, 0, .Cancel) }
 
-pub fn free_escape(key: Option<u64>) needs { Desk } { if key is .Some(k) { let _ = Desk.drop_hot_key(k) } }
+pub fn free_key(key: Option<u64>) needs { Desk } { if key is .Some(k) { let _ = Desk.drop_hot_key(k) } }
 
 pub fn hear_shortcuts() -> bool needs { Desk } {
     Desk.hear(Desk.hot_key_target(), Desk.hot_key_pressed(), 1, [EventKind { family: KEYBOARD, kind: HOT_KEY_PRESSED }], 0, 0) == 0
@@ -305,7 +348,7 @@ pub fn copy_text(text: str) -> bool needs { Mac, Desk } {
 }
 
 /// The folder where macOS puts its own screenshots: what the user chose for it, or the desktop.
-priv fn folder() -> str needs { Mac, Desk } {
+pub fn system_folder() -> str needs { Mac, Desk } {
     if Desk.defaults_of(Desk.alloc(Desk.defaults_class()), ns("com.apple.screencapture")) is .Some(d) {
         defer Desk.release(d)
         if Desk.setting(d, ns("location")) is .Some(path) { return text_of(Desk.full_path(path)) }
@@ -321,8 +364,8 @@ pub fn name_now() -> str needs { Mac, Desk } {
     text_of(Desk.date_text(format, Desk.now(Desk.date_class())))
 }
 
-/// Saves a PNG file where macOS puts its own screenshots.
-pub fn save_png(data: Obj, name: str) -> bool needs { Mac, Desk } { Mac.write_data(data, ns("${folder()}/Shotato $name.png"), true) }
+/// Saves a PNG file in a folder, or where macOS puts its own screenshots.
+pub fn save_png(data: Obj, name: str, into: Option<str>) -> bool needs { Mac, Desk } { Mac.write_data(data, ns("${into.clone() ?? system_folder()}/Shotato $name.png"), true) }
 
 /// Keeps a picture in the history, with a small one to show it, and forgets the oldest.
 pub fn keep(picture: Obj, data: Obj, name: str) -> bool needs { Mac, Desk, std.Unsafe, std.sys.Env, std.sys.Fs } {
@@ -364,6 +407,36 @@ pub fn confirm(q: Question) -> bool needs { Mac, Desk } {
     Desk.activate(app(), true)
     // 1000 is the first button.
     Desk.answer_of(alert) == 1000
+}
+
+/// Asks for a folder.
+pub fn choose_folder() -> Option<str> needs { Desk } {
+    let panel = Desk.chooser(Desk.chooser_class())
+    Desk.choose_files(panel, false)
+    Desk.choose_folders(panel, true)
+    Desk.make_folders(panel, true)
+    if Desk.answer_of(panel) != 1 { return .None }
+    let .Some(url) = Desk.chosen_url(panel) else { return .None }
+    let .Some(path) = Desk.path_of(url) else { return .None }
+    .Some(text_of(path))
+}
+
+/// The panel with the name, the version and the icon, which macOS draws from what the app says of itself.
+pub fn show_about(spanish: bool) needs { Mac, Desk, std.Unsafe } {
+    let middle = Desk.make(Desk.paragraph_class())
+    defer Desk.release(middle)
+    Desk.set_alignment(middle, 1)
+    let how = Mac.dictionary(Mac.dictionary_class())
+    Mac.put(how, middle, Desk.paragraph_key().read())
+    Mac.put(how, Mac.font(Mac.font_class(), 11.0, 0.0), Mac.font_key().read())
+    Mac.put(how, Desk.quiet_color(Mac.color_class()), Mac.color_key().read())
+    let words = if spanish { "Capturas de pantalla con una patata.\nHecha entera en Blood." } else { "Screenshots with a potato.\nWritten in Blood, all of it." }
+    let credits = Desk.init_styled(Desk.alloc(Desk.styled_class()), ns(words), how)
+    defer Desk.release(credits)
+    let options = Mac.dictionary(Mac.dictionary_class())
+    Mac.put(options, credits, ns("Credits"))
+    Desk.activate(app(), true)
+    Desk.show_about(app(), options)
 }
 
 pub fn opens_at_login() -> bool needs { Desk } { Desk.login_status(Desk.login_item(Desk.login_class())) == 1 }

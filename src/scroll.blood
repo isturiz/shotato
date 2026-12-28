@@ -1,0 +1,190 @@
+/// Takes a page that is longer than the screen: the user scrolls it, and what passes through the selection is joined into one picture.
+namespace shotato
+
+/// How the selection and the panel beside it are placed.
+@derive(Eq, Show)
+pub struct Sheet { pub area: Rect, pub finish: Rect, pub cancel: Rect }
+
+priv const SHEET: Size = Size { w: 250.0, h: 128.0 }
+
+/// The panel goes beside the selection, where it doesn't cover it. Without room there, it goes in its lower corner: it isn't in the pictures either way.
+pub fn sheet_for(selection: Rect, display: Rect) -> Sheet {
+    let y = selection.bottom() - SHEET.h
+    let x = if selection.right() + 14.0 + SHEET.w <= display.right() { selection.right() + 14.0 } else if selection.x - 14.0 - SHEET.w >= display.x { selection.x - 14.0 - SHEET.w } else { selection.right() - SHEET.w - 14.0 }
+    let area = Rect { x, y, w: SHEET.w, h: SHEET.h }.keep_in(display)
+    let line = area.bottom() - 42.0
+    Sheet { area, cancel: Rect { x: area.x + 14.0, y: line, w: 106.0, h: 28.0 }, finish: Rect { x: area.x + 130.0, y: line, w: 106.0, h: 28.0 } }
+}
+
+pub struct Scroll {
+    priv camera: Camera
+    priv space: Obj
+    pub stitch: Stitch
+    priv last: Joined
+    priv sheet: Sheet
+    priv display: Display
+    /// The frame around the selection, which lets clicks through.
+    priv edge: Obj
+    priv panel: Obj
+    priv layer: Obj
+    /// When to take the next picture.
+    pub next: u64
+    priv escape: Option<u64>
+    priv enter: Option<u64>
+    priv spanish: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScrollWish { Going, Finish, Cancel }
+
+/// Between the end of a picture and the start of the next one.
+priv const PAUSE: u64 = 30_000_000
+
+/// The pixels of a picture, four bytes for each, the top row first. `None` when there is no memory for them.
+pub fn pixels_in(picture: Obj, space: Obj) -> Option<Vec<u8>> needs { Mac, std.Unsafe } {
+    let w = Mac.picture_width(picture)
+    let h = Mac.picture_height(picture)
+    let .Some(c) = Mac.bitmap(.None, w, h, 8, w * 4, space, PIXELS) else { return .None }
+    defer Mac.release_cf(c)
+    Mac.draw_picture(c, Rect { x: 0.0, y: 0.0, w: w.to_f64(), h: h.to_f64() }, picture)
+    let from = Mac.pixels_of(c)
+    if from.is_null() { return .None }
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    let _ = Mac.copy_out(mut out, from, w * h * 4)
+    .Some(out)
+}
+
+/// The other way round. Whoever asks releases it.
+pub fn picture_from(pixels: Vec<u8>, w: u64, h: u64, space: Obj) -> Option<Obj> needs { Mac, std.Unsafe } {
+    if pixels.len() != w * h * 4 { return .None }
+    let .Some(c) = Mac.bitmap(.None, w, h, 8, w * 4, space, PIXELS) else { return .None }
+    defer Mac.release_cf(c)
+    let to = Mac.pixels_of(c)
+    if to.is_null() { return .None }
+    let _ = Mac.copy_in(to, pixels, w * h * 4)
+    Mac.picture_of(c)
+}
+
+/// Starts to take what passes through `selection`, on the display with most of it. `None` when macOS doesn't give a picture.
+pub fn Scroll.open(cls: Obj, display: Display, selection: Rect, spanish: bool) -> Option<Scroll> needs { Capturing, Desk, std.Unsafe } {
+    let area = selection.to_pixels(display.scale).intersect(display.area)
+    if area.w < 40.0 || area.h < 80.0 { return .None }
+    let ready = cameras([display], false)
+    if ready.is_empty() { return .None }
+    let .Some(camera) = ready[0] else { return .None }
+    camera.aim(area.offset(-display.area.x, -display.area.y), display.scale)
+    let .Some(first) = camera.shoot() else { camera.put_away(); return .None }
+    defer Mac.release_cf(first)
+    let space = Mac.retain_cf(Mac.picture_space(first) ?? Mac.named_space(Mac.srgb_name().read()))
+    let .Some(pixels) = pixels_in(first, space) else { camera.put_away(); Mac.release_cf(space); return .None }
+    let stitch = Stitch.start(Mac.picture_width(first), Mac.picture_height(first), pixels)
+
+    let edge = float(cls, area.grow(3.0))
+    Desk.let_clicks_through(edge, true)
+    let border = new_layer(Desk.layer(Desk.content(edge)), display.scale)
+    let red = Mac.srgb(PAINTS[0].r, PAINTS[0].g, PAINTS[0].b, 1.0)
+    defer Mac.release_cf(red)
+    Desk.set_frame(border, Rect { x: 0.0, y: 0.0, w: area.w + 6.0, h: area.h + 6.0 })
+    Desk.set_border(border, red)
+    Desk.set_border_width(border, 3.0)
+    Desk.set_corners(border, 4.0)
+
+    let sheet = sheet_for(area, display.area)
+    let panel = float(cls, sheet.area)
+    let layer = new_layer(Desk.layer(Desk.content(panel)), display.scale)
+    Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: sheet.area.w, h: sheet.area.h })
+    let s = Scroll { camera, space, stitch, last: .Still, sheet, display, edge, panel, layer, next: std.perf.now_ns(), escape: .None, enter: .None, spanish }
+    s.redraw()
+    .Some(s)
+}
+
+/// A clear window above the rest that doesn't take the keyboard by itself.
+priv fn float(cls: Obj, area: Rect) -> Obj needs { Mac, Screens, Desk } {
+    let w = Desk.init_window(Desk.alloc(cls), to_appkit(area), STYLE, 2, false)
+    Desk.set_released(w, false)
+    Desk.set_level(w, 25)
+    Desk.set_behavior(w, 1 | 256)
+    Desk.set_animation(w, 2)
+    Desk.set_hides(w, false)
+    Desk.set_has_shadow(w, false)
+    Desk.set_opaque(w, false)
+    Desk.set_fill(w, Desk.no_color(Mac.color_class()))
+    Desk.use_layers(Desk.content(w), true)
+    w
+}
+
+/// The page keeps the keyboard, so Return and Escape are taken as shortcuts.
+pub fn Scroll.show(mut s: Scroll) needs { Desk } {
+    s.escape = take_escape()
+    s.enter = add_shortcut(RETURN.to_u32(), 0, .Finish)
+    Desk.show_quietly(s.edge)
+    Desk.show_quietly(s.panel)
+}
+
+pub fn Scroll.close(s: Scroll) needs { Mac, Desk } {
+    free_key(s.escape)
+    free_key(s.enter)
+    for w in [s.edge, s.panel] { Desk.hide(w, .None); Desk.release(w) }
+    s.camera.put_away()
+    Mac.release_cf(s.space)
+}
+
+/// Takes the next picture and joins it.
+pub fn Scroll.step(mut s: Scroll) needs { Capturing, Desk, std.Unsafe } {
+    if s.camera.shoot() is .Some(picture) {
+        defer Mac.release_cf(picture)
+        let fits = Mac.picture_width(picture) == s.stitch.width && Mac.picture_height(picture) == s.stitch.height
+        if fits && pixels_in(picture, s.space) is .Some(pixels) {
+            let now = s.stitch.add(pixels)
+            // Standing still doesn't take back what was said about the last move.
+            if now != .Still || s.last is .Grown { .. } {
+                let changed = now != s.last
+                s.last = now
+                if changed { s.redraw() }
+            }
+        }
+    }
+    s.next = std.perf.now_ns() + PAUSE
+}
+
+/// The joined picture. Whoever asks releases it.
+pub fn Scroll.finish(s: Scroll) -> Option<Obj> needs { Mac, std.Unsafe } { picture_from(s.stitch.result(), s.stitch.width, s.stitch.rows(), s.space) }
+
+pub fn Scroll.redraw(s: Scroll) needs { Mac, Desk, std.Unsafe } {
+    let area = s.sheet.area
+    let .Some(c) = Canvas.open(area, s.display.scale, .None) else { return }
+    defer c.close()
+    c.panel(area)
+    let quiet = Color { r: 0.72, g: 0.72, b: 0.74 }
+    c.text("${s.stitch.width} × ${s.stitch.rows()}", Point { x: area.x + 14.0, y: area.y + 12.0 }, digits_ink(17.0, 0.3, WHITE))
+    let (words, color) = match s.last {
+        .Lost => (if s.spanish { "Demasiado rápido.\nVuelve un poco hacia arriba." } else { "Too fast.\nScroll back up a little." }, PAINTS[1])
+        .Full => (if s.spanish { "No cabe más." } else { "There is no room for more." }, PAINTS[1])
+        .Still | .Known | .Grown { .. } => (if s.spanish { "Desplaza la página hacia abajo,\nsin prisa." } else { "Scroll the page down,\nwithout haste." }, quiet)
+    }
+    c.text(words, Point { x: area.x + 14.0, y: area.y + 38.0 }, ink(12.0, 0.0, color))
+    c.fill(s.sheet.cancel, 7.0, WHITE, 0.12)
+    c.centered(if s.spanish { "Cancelar  esc" } else { "Cancel  esc" }, s.sheet.cancel, ink(12.0, 0.23, WHITE))
+    c.fill(s.sheet.finish, 7.0, PAINTS[0], 1.0)
+    c.centered(if s.spanish { "Copiar  ↩" } else { "Copy  ↩" }, s.sheet.finish, ink(12.0, 0.3, WHITE))
+    let .Some(picture) = c.picture() else { return }
+    defer Mac.release_cf(picture)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    Desk.set_contents(s.layer, .Some(picture))
+    Desk.commit(Desk.transaction())
+}
+
+/// Hears an event of the panel. `None` leaves it to macOS.
+pub fn Scroll.hear(s: Scroll, event: Obj) -> Option<ScrollWish> needs { Desk } {
+    if Desk.window_of(event) != .Some(s.panel) { return .None }
+    let kind = Desk.kind(event)
+    if kind == KEY_DOWN {
+        let code = Desk.key_code(event)
+        return .Some(if code == ESCAPE { .Cancel } else if code == RETURN || code == ENTER { .Finish } else { .Going })
+    }
+    if kind != LEFT_DOWN { return .None }
+    let at = Desk.place(event)
+    let p = Point { x: s.sheet.area.x + at.x, y: s.sheet.area.bottom() - at.y }
+    .Some(if s.sheet.finish.contains(p) { .Finish } else if s.sheet.cancel.contains(p) { .Cancel } else { .Going })
+}

@@ -1,0 +1,73 @@
+namespace shotato
+
+priv fn keys(code: u32, flags: u64, name: str) -> Shortcut { Shortcut { code, flags, name: name.clone() } }
+
+test "a shortcut is written as macOS does, and read back as it was" {
+    let k = keys(7, COMMAND | SHIFT, "X")
+    assert k.text() == "⇧⌘X"
+    assert keys(80, CONTROL | OPTION | SHIFT | COMMAND, "F19").text() == "⌃⌥⇧⌘F19"
+    for one in [k.clone(), keys(41, COMMAND, ":"), keys(122, 0, "F1"), keys(10, OPTION, "º")] {
+        assert read_shortcut(write_shortcut(.Some(one.clone()))) == .Some(.Some(one.clone()))
+    }
+    assert read_shortcut(write_shortcut(.None)) == .Some(.None)
+}
+
+test "what isn't a shortcut is refused" {
+    for text in ["x", "7:", "7:1", "7:131072:X", "999:1048576:X", "7:1048576:", "-1:1048576:X"] { assert read_shortcut(text) is .None }
+    assert !keys(7, 0, "X").is_good()
+    assert !keys(7, SHIFT, "X").is_good()
+    assert keys(7, OPTION, "X").is_good()
+    assert keys(96, 0, "F5").is_good()
+}
+
+test "Carbon gets the same keys" {
+    assert keys(7, OPTION | SHIFT, "X").carbon() == 0x0a00
+    assert keys(7, COMMAND | CONTROL, "X").carbon() == 0x1100
+}
+
+test "two commands never share their keys" {
+    let s = Settings.first()
+    let x = keys(7, OPTION | SHIFT, "X")
+    assert s.owner(x) == .Some(.Portion)
+    s.assign(.Past, .Some(x.clone()))
+    assert s.shortcut(.Past) == .Some(x.clone())
+    assert s.shortcut(.Portion) is .None
+    assert s.owner(x) == .Some(.Past)
+    s.assign(.Past, .None)
+    assert s.owner(x) is .None
+    // Given again, a command keeps its own.
+    let t = s.shortcut(.Words)
+    s.assign(.Words, t)
+    assert s.shortcut(.Words) == t
+}
+
+test "keys have names, also those that type nothing" {
+    assert key_name(7, "x") == "X"
+    assert key_name(41, "ñ") == "Ñ"
+    assert key_name(49, " ") == "Space"
+    assert key_name(126, "\u{F700}") == "↑"
+    assert key_name(200, "") == "#200"
+}
+
+test "all commands start with keys of their own" {
+    let s = Settings.first()
+    assert s.shortcuts.len() == SHORTCUTS.len()
+    for c in SHORTCUTS {
+        let .Some(k) = s.shortcut(c) else { assert false; return }
+        assert k.is_good() && s.owner(k) == .Some(c)
+    }
+}
+
+test "while a command waits for keys, Escape and Delete aren't keys for it" {
+    assert typed_keys(53, 0, "") == .Never
+    assert typed_keys(51, 0, "") == .Nothing
+    assert typed_keys(7, 0, "x") == .Bad
+    // Caps Lock and the like don't count.
+    assert typed_keys(7, COMMAND | SHIFT | 0x10100, "x") == .Keys { shortcut: keys(7, COMMAND | SHIFT, "X") }
+    assert typed_keys(53, COMMAND, "") is .Keys { .. }
+}
+
+test "each command has a number of its own" {
+    for c in COMMANDS { assert Command.from_number(c.number()) == .Some(c) }
+    assert Command.from_number(0) is .None && Command.from_number(NEW_KEYS + 1) is .None
+}

@@ -14,7 +14,7 @@ pub fn Tool.key(t: Tool) -> str {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Button { Use { tool: Tool }, Paint { index: u64 }, Undo, Read, Save, Copy, Close }
+pub enum Button { Use { tool: Tool }, Paint { index: u64 }, Undo, Read, Scroll, Pin, Save, Copy, Close }
 
 @derive(Copy, Eq, Show)
 pub enum Stage {
@@ -46,6 +46,10 @@ pub enum Action {
     Save
     /// Copies the text that can be read in the selection.
     Read
+    /// Leaves the picture on the screen, above everything.
+    Pin
+    /// Takes what is scrolled through the selection.
+    Scroll
     Close
 }
 
@@ -57,6 +61,8 @@ pub enum Purpose {
     Words
     /// It's copied as soon as something is selected.
     Quick
+    /// The selection is where a page is going to be scrolled.
+    Scroll
 }
 
 @derive(Eq, Show)
@@ -254,7 +260,7 @@ pub fn Session.take_all(mut s: Session) -> Action {
     s.selected()
 }
 
-priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Picture => .Redraw } }
+priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Scroll => .Scroll, .Picture => .Redraw } }
 
 /// Keeps the marks as they are, to come back to them. To be called before each change.
 priv fn Session.remember(mut s: Session) {
@@ -341,6 +347,9 @@ pub fn Session.push(mut s: Session, b: Button) -> Action {
         }
         .Undo => { s.undo(); .Redraw }
         .Read => .Read
+        // Marks belong to the frozen screen, and wouldn't move with the page.
+        .Scroll => if s.marks.is_empty() { .Scroll } else { .Redraw }
+        .Pin => .Pin
         .Save => .Save
         .Copy => .Copy
         .Close => .Close

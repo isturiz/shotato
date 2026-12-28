@@ -19,6 +19,9 @@ pub extern service Mac {
     @c_symbol("kCGColorSpaceSRGB") fn srgb_name() -> std.ffi.Ptr<Obj>
     fn named_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
     fn bitmap(data: Option<std.ffi.MutPtr<u8>>, w: u64, h: u64, bits: u64, row: u64, space: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn pixels_of(c: Obj) -> std.ffi.MutPtr<u8> = "CGBitmapContextGetData"
+    fn copy_out(@ptr mut to: [u8], from: std.ffi.MutPtr<u8>, n: u64) -> u64 = "memcpy"
+    fn copy_in(to: std.ffi.MutPtr<u8>, @ptr from: [u8], n: u64) -> u64 = "memcpy"
     fn picture_of(c: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
     fn picture_width(i: Obj) -> u64 = "CGImageGetWidth"
     fn picture_height(i: Obj) -> u64 = "CGImageGetHeight"

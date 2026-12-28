@@ -4,14 +4,14 @@
 namespace shotato.bundle
 
 priv const NAME: str = "Shotato"
-priv const VERSION: str = "0.1.0"
+priv const VERSION: str = "0.2.0"
 
 priv fn info_plist() -> str {
     let rows: Vec<(str, str)> = [
         ("CFBundleName", NAME), ("CFBundleDisplayName", NAME), ("CFBundleExecutable", NAME), ("CFBundleIdentifier", "io.github.isturiz.shotato")
         ("CFBundleIconFile", NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", VERSION), ("CFBundleVersion", VERSION)
         ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSMinimumSystemVersion", "14.0")
-        ("LSApplicationCategoryType", "public.app-category.graphics-design"), ("NSPrincipalClass", "NSApplication")
+        ("LSApplicationCategoryType", "public.app-category.graphics-design"), ("NSPrincipalClass", "NSApplication"), ("NSHumanReadableCopyright", "© 2026 Mauricio Istúriz")
     ]
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
     for (key, value) in rows { out.push("\t<key>$key</key>\n\t<string>$value</string>\n") }

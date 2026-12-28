@@ -6,7 +6,6 @@ namespace shotato
 priv struct Typing { view: Obj, at: Point, pane: u64 }
 
 /// What covers one display.
-@derive(Copy)
 pub struct Pane {
     priv display: Display
     priv photo: Photo
@@ -31,13 +30,13 @@ pub struct Overlay {
 /// Above the menu bar and the Dock.
 priv const LEVEL: i64 = 1000
 /// Without a title, and without taking the place of the app in front.
-priv const STYLE: u64 = 128
+pub const STYLE: u64 = 128
 /// On all spaces, still during Mission Control, not in the cycle of windows, and over full screen apps.
 priv const BEHAVIOR: u64 = 1 | 16 | 64 | 256
 
 pub const LEFT_DOWN: u64 = 1
 priv const LEFT_UP: u64 = 2
-priv const RIGHT_DOWN: u64 = 3
+pub const RIGHT_DOWN: u64 = 3
 pub const MOVED: u64 = 5
 priv const DRAGGED: u64 = 6
 pub const KEY_DOWN: u64 = 10
@@ -130,7 +129,7 @@ pub fn new_layer(root: Obj, scale: f64) -> Obj needs { Desk } {
 
 pub fn Overlay.close(mut o: Overlay) needs { Mac, Desk, std.Unsafe } {
     o.stop_typing()
-    free_escape(o.escape)
+    free_key(o.escape)
     for p in o.panes {
         Desk.hide(p.window, .None)
         Desk.set_contents(p.back, .None)
@@ -298,7 +297,7 @@ priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Acti
         o.stop_typing()
         if key == "z" { if shift { o.session.redo() } else { o.session.undo() } }
         let ready = o.session.is_ready()
-        return .Some(if key == "c" && ready { .Copy } else if key == "s" && ready { .Save } else if key == "t" && ready { .Read } else if key == "w" || key == "." { .Close } else { .Redraw })
+        return .Some(if key == "c" && ready { .Copy } else if key == "s" && ready { .Save } else if key == "t" && ready { .Read } else if key == "p" && ready { .Pin } else if key == "w" || key == "." { .Close } else { .Redraw })
     }
     if code == RETURN || code == ENTER { return .Some(if o.session.is_ready() { .Copy } else { .Redraw }) }
     let step = if shift { 10.0 } else { 1.0 }

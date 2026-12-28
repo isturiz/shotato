@@ -17,8 +17,8 @@ priv fn groups() -> Vec<Vec<Button>> {
     [
         [Button.Use { tool } for tool in TOOLS]
         [Button.Paint { index } for index in 0..PAINTS.len()]
-        [.Undo, .Read]
-        [.Close, .Save, .Copy]
+        [.Undo, .Read, .Scroll]
+        [.Close, .Pin, .Save, .Copy]
     ]
 }
 

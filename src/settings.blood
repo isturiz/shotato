@@ -1,0 +1,145 @@
+/// What the user can change, kept where macOS keeps the settings of apps.
+namespace shotato
+
+/// Keys that work from any app. The flags are those of AppKit, and the name is that of the key alone.
+@derive(Eq, Show)
+pub struct Shortcut { pub code: u32, pub flags: u64, pub name: str }
+
+pub const CONTROL: u64 = 0x40000
+pub const OPTION: u64 = 0x80000
+
+/// Shortcuts can be given to these.
+pub const SHORTCUTS: [Command; 6] = [.Portion, .Everything, .Quick, .Scroll, .Words, .Past]
+
+@derive(Eq, Show)
+pub struct Settings {
+    /// One for each of `SHORTCUTS`, in the same order.
+    pub shortcuts: Vec<Option<Shortcut>>
+    pub keeps_history: bool
+    /// Where to save pictures. `None` for where macOS puts its own.
+    pub folder: Option<str>
+}
+
+/// The keys at the start, all with Option and Shift.
+pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
+    let keys: [(u32, str); 6] = [(7, "X"), (3, "F"), (1, "S"), (2, "D"), (17, "T"), (4, "H")]
+    [Option.Some(Shortcut { code: k.0, flags: OPTION | SHIFT, name: k.1.clone() }) for k in keys]
+}
+
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None } }
+
+pub fn Settings.shortcut(s: Settings, c: Command) -> Option<Shortcut> {
+    for i in 0..SHORTCUTS.len() { if SHORTCUTS[i] == c { return s.shortcuts[i].clone() } }
+    .None
+}
+
+/// The command that already has these keys.
+pub fn Settings.owner(s: Settings, k: Shortcut) -> Option<Command> {
+    for i in 0..SHORTCUTS.len() { if s.shortcuts[i] is .Some(other) && other.code == k.code && other.flags == k.flags { return .Some(SHORTCUTS[i]) } }
+    .None
+}
+
+/// Gives a command other keys, or none. A command that had them loses them.
+pub fn Settings.assign(mut s: Settings, c: Command, k: Option<Shortcut>) {
+    let keys = [other.clone() for other in s.shortcuts]
+    for i in 0..SHORTCUTS.len() {
+        if k is .Some(new) && keys[i] is .Some(old) && old.code == new.code && old.flags == new.flags { keys[i] = .None }
+        if SHORTCUTS[i] == c { keys[i] = k.clone() }
+    }
+    s.shortcuts = move keys
+}
+
+/// Whether these keys can be a shortcut. A letter alone, or with Shift, would be lost for typing.
+pub fn Shortcut.is_good(k: Shortcut) -> bool { (k.flags & (COMMAND | CONTROL | OPTION)) != 0 || is_function_key(k.code) }
+
+priv fn is_function_key(code: u32) -> bool {
+    for known in [122u32, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90] { if known == code { return true } }
+    false
+}
+
+/// As macOS writes shortcuts: ⌃⌥⇧⌘ and the key.
+pub fn Shortcut.text(k: Shortcut) -> str {
+    let out = ""
+    if (k.flags & CONTROL) != 0 { out.push("⌃") }
+    if (k.flags & OPTION) != 0 { out.push("⌥") }
+    if (k.flags & SHIFT) != 0 { out.push("⇧") }
+    if (k.flags & COMMAND) != 0 { out.push("⌘") }
+    out.push(k.name)
+    out
+}
+
+/// The flags as Carbon counts them, which hears the shortcuts.
+pub fn Shortcut.carbon(k: Shortcut) -> u32 {
+    let out = 0u32
+    if (k.flags & COMMAND) != 0 { out |= 0x0100 }
+    if (k.flags & SHIFT) != 0 { out |= 0x0200 }
+    if (k.flags & OPTION) != 0 { out |= 0x0800 }
+    if (k.flags & CONTROL) != 0 { out |= 0x1000 }
+    out
+}
+
+/// The name of a key, from its code and what it types.
+pub fn key_name(code: u32, typed: str) -> str {
+    let named: [(u32, str); 32] = [
+        (49, "Space"), (36, "↩"), (48, "⇥"), (51, "⌫"), (117, "⌦"), (123, "←"), (124, "→"), (125, "↓"), (126, "↑"), (115, "↖"), (119, "↘"), (116, "⇞")
+        (121, "⇟"), (122, "F1"), (120, "F2"), (99, "F3"), (118, "F4"), (96, "F5"), (97, "F6"), (98, "F7"), (100, "F8"), (101, "F9")
+        (109, "F10"), (103, "F11"), (111, "F12"), (105, "F13"), (107, "F14"), (113, "F15"), (106, "F16"), (64, "F17"), (79, "F18"), (80, "F19")
+    ]
+    for (known, name) in named { if known == code { return name.clone() } }
+    let shown = typed.trim()
+    if shown.is_empty() { "#$code" } else { shown.upper() }
+}
+
+/// Written as `code:flags:name`, or nothing for a command without keys.
+pub fn write_shortcut(k: Option<Shortcut>) -> str {
+    match k {
+        .Some(s) => "${s.code}:${s.flags}:${s.name}"
+        .None => ""
+    }
+}
+
+/// `None` when it isn't one that `write_shortcut` wrote.
+pub fn read_shortcut(text: str) -> Option<Option<Shortcut>> {
+    if text.is_empty() { return .Some(.None) }
+    let parts = text.split(":")
+    if parts.len() < 3 { return .None }
+    let code = std.num.parse_u64(parts[0]) ?? 0xffff
+    let flags = std.num.parse_u64(parts[1]) ?? 0
+    // The name may have a colon in it.
+    let name = text[parts[0].len() + parts[1].len() + 2..text.len()].clone()
+    if code > 0x7f || name.is_empty() { return .None }
+    let k = Shortcut { code: code.to_u32(), flags: flags & (CONTROL | OPTION | SHIFT | COMMAND), name }
+    if k.is_good() { .Some(.Some(k)) } else { .None }
+}
+
+// Where macOS keeps them
+
+priv fn Command.setting(c: Command) -> str {
+    match c {
+        .Portion => "shortcutPortion", .Everything => "shortcutFullScreen", .Quick => "shortcutQuick"
+        .Scroll => "shortcutScroll", .Words => "shortcutText", .Past => "shortcutHistory"
+        _ => ""
+    }
+}
+
+/// The settings in `store`, with those of the start for what isn't there or can't be understood.
+pub fn Settings.load(store: Obj) -> Settings needs { Mac, Desk } {
+    let s = Settings.first()
+    let keys = first_shortcuts()
+    for i in 0..SHORTCUTS.len() {
+        if Desk.setting(store, ns(SHORTCUTS[i].setting())) is .Some(text) && read_shortcut(text_of(text)) is .Some(k) { keys[i] = k.clone() }
+    }
+    s.shortcuts = move keys
+    if Desk.setting(store, ns("keepsHistory")) is .Some(on) { s.keeps_history = text_of(on) != "0" }
+    if Desk.setting(store, ns("folder")) is .Some(path) && !text_of(path).is_empty() { s.folder = .Some(text_of(path)) }
+    s
+}
+
+pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
+    for i in 0..SHORTCUTS.len() { Desk.set_setting(store, ns(write_shortcut(s.shortcuts[i])), ns(SHORTCUTS[i].setting())) }
+    Desk.set_setting(store, ns(if s.keeps_history { "1" } else { "0" }), ns("keepsHistory"))
+    Desk.set_setting(store, ns(s.folder.clone() ?? ""), ns("folder"))
+}
+
+/// Where this app keeps its settings.
+pub fn own_store() -> Obj needs { Desk } { Desk.standard_defaults(Desk.defaults_class()) }

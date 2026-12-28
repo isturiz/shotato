@@ -1,0 +1,170 @@
+/// Joins pictures of a page that is being scrolled into a tall one. It works on pixels, four bytes for each, and knows nothing about the screen.
+///
+/// Each row of a picture is summed up in a few numbers, and two pictures are laid over each other at every distance to find where their rows agree. What stays in place at the top or the bottom, such as a header, doesn't count for that, and is in the result only once.
+namespace shotato
+
+/// How many numbers sum up a row.
+priv const PARTS: u64 = 32
+/// Numbers of the same row can differ this much on average, because of smooth edges.
+priv const NOISE: u64 = 2
+/// Rows in common that are needed to trust a match, and how many of them have something in them.
+priv const COMMON: u64 = 32
+priv const LIVELY: u64 = 6
+/// The result doesn't get taller than this.
+pub const TALLEST: u64 = 30000
+
+@derive(Copy, Eq, Show)
+pub enum Joined {
+    /// Nothing moved.
+    Still
+    /// It moved over what is already there.
+    Known
+    Grown { rows: u64 }
+    /// It has nothing in common with the last one. Scrolling back a little finds the way again.
+    Lost
+    /// There is no room for more.
+    Full
+}
+
+pub struct Stitch {
+    pub width: u64
+    /// The rows of each picture.
+    pub height: u64
+    /// The pixels of the result, without the footer.
+    priv pixels: Vec<u8>
+    /// The rows in `pixels`.
+    priv count: u64
+    /// The rows of the last picture that fitted, summed up, and where its first one is in the result.
+    priv last: Vec<u8>
+    priv top: i64
+    /// The footer, from the picture that reached furthest.
+    priv foot: Vec<u8>
+    priv has_moved: bool
+}
+
+pub fn Stitch.start(width: u64, height: u64, pixels: Vec<u8>) -> Stitch requires pixels.len() == width * height * 4 {
+    Stitch { width, height, pixels: pixels.clone(), count: height, last: sum_up(pixels, width, height), top: 0, foot: [], has_moved: false }
+}
+
+/// How tall the result is by now.
+pub fn Stitch.rows(s: Stitch) -> u64 { s.count + s.foot.len() / (s.width * 4) }
+
+/// The pixels of the whole result.
+pub fn Stitch.result(s: Stitch) -> Vec<u8> {
+    let out = s.pixels.clone()
+    out.append_copy(s.foot)
+    out
+}
+
+pub fn Stitch.add(mut s: Stitch, pixels: Vec<u8>) -> Joined requires pixels.len() == s.width * s.height * 4 {
+    let next = sum_up(pixels, s.width, s.height)
+    let head = still_rows(s.last, next, s.height, false)
+    if head == s.height { return .Still }
+    let foot = still_rows(s.last, next, s.height, true)
+    let .Some(by) = find_shift(s.last, next, s.height, std.num.min(head, s.height / 3), std.num.min(foot, s.height / 3)) else { return .Lost }
+    let kept_foot = std.num.min(foot, s.height / 3)
+    if !s.has_moved {
+        // The first picture came in with its footer.
+        s.count = s.height - kept_foot
+        s.pixels.truncate(s.count * s.width * 4)
+        s.has_moved = true
+    }
+    s.top += by
+    s.last = move next
+    let end = s.top + (s.height - kept_foot).to_i64()
+    if end < s.count.to_i64() { return .Known }
+    let row = s.width * 4
+    s.foot = pixels[(s.height - kept_foot) * row..s.height * row].to_vec()
+    let rows = (end - s.count.to_i64()).to_u64()
+    if rows == 0 { return .Known }
+    if s.count + rows > TALLEST { return .Full }
+    let from = (s.count.to_i64() - s.top).to_u64()
+    s.pixels.push_bytes(pixels[from * row..(from + rows) * row])
+    s.count += rows
+    .Grown { rows }
+}
+
+/// Sums up each row in `PARTS` numbers: how green each part of it is, which is close to how light it looks.
+priv fn sum_up(pixels: [u8], width: u64, height: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(height * PARTS)
+    for y in 0..height {
+        let row = y * width * 4
+        for part in 0..PARTS {
+            let from = part * width / PARTS
+            let to = std.num.max((part + 1) * width / PARTS, from + 1)
+            // Four places in each part say enough, and take a fraction of the time.
+            let step = std.num.max((to - from) / 8, 1)
+            let sum = 0u64
+            let n = 0u64
+            let x = from
+            while x < to && x < width {
+                sum += pixels[row + x * 4 + 1].to_u64()
+                n += 1
+                x += step
+            }
+            out.push(if n == 0 { 0 } else { (sum / n).to_u8() })
+        }
+    }
+    out
+}
+
+priv fn row_differs(a: [u8], ya: u64, b: [u8], yb: u64) -> u64 {
+    let sum = 0u64
+    let ra = a[ya * PARTS..(ya + 1) * PARTS]
+    let rb = b[yb * PARTS..(yb + 1) * PARTS]
+    for i in 0..PARTS { sum += std.num.max(ra[i], rb[i]).to_u64() - std.num.min(ra[i], rb[i]).to_u64() }
+    sum
+}
+
+/// Whether a row has something in it, and isn't a plain stretch of color.
+priv fn is_lively(a: [u8], y: u64) -> bool {
+    let low = 255u8
+    let high = 0u8
+    for v in a[y * PARTS..(y + 1) * PARTS] {
+        low = std.num.min(low, v)
+        high = std.num.max(high, v)
+    }
+    high - low > 10
+}
+
+/// How many rows from the top, or from the bottom, are the same in both.
+priv fn still_rows(a: [u8], b: [u8], height: u64, from_bottom: bool) -> u64 {
+    for i in 0..height {
+        let y = if from_bottom { height - 1 - i } else { i }
+        if row_differs(a, y, b, y) > PARTS { return i }
+    }
+    height
+}
+
+/// How far down the page went between two pictures: row `y` of `b` was row `y + shift` of `a`. The rows of the header and the footer are left out.
+priv fn find_shift(a: [u8], b: [u8], height: u64, head: u64, foot: u64) -> Option<i64> {
+    let from = head.to_i64()
+    let to = (height - foot).to_i64()
+    let least = std.num.max(COMMON, (height - foot - head) / 12).to_i64()
+    let best: Option<i64> = .None
+    // The sum for each row that a match has to beat.
+    let limit = NOISE * PARTS
+    let far = to - from - least
+    for away in 1..far + 1 {
+        for by in [away, -away] {
+            let first = std.num.max(from, from - by)
+            let end = std.num.min(to, to - by)
+            let rows = (end - first).to_u64()
+            let allowed = limit * rows
+            let sum = 0u64
+            let lively = 0u64
+            let y = first
+            while y < end && sum < allowed {
+                sum += row_differs(b, y.to_u64(), a, (y + by).to_u64())
+                y += 1
+            }
+            if sum >= allowed { continue }
+            for k in first..end { if is_lively(b, k.to_u64()) { lively += 1 } }
+            if lively < LIVELY { continue }
+            best = .Some(by)
+            limit = sum / rows
+            if limit == 0 { return best }
+        }
+    }
+    best
+}

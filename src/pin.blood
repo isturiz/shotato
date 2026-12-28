@@ -1,0 +1,76 @@
+/// A picture that stays on the screen, above the windows of all apps.
+namespace shotato
+
+pub struct Pin {
+    pub window: Obj
+    pub picture: Obj
+    /// Its name if it goes to a file.
+    pub name: str
+    priv size: Size
+    priv zoom: f64
+}
+
+@derive(Copy, Eq, Show)
+pub enum PinWish { Copy, Save, Close }
+
+/// Above normal windows, but below menus.
+priv const FLOATING: i64 = 3
+
+/// Pins a picture at a place among the displays, and releases it at the end. The menu opens with a right click.
+pub fn Pin.open(cls: Obj, picture: Obj, name: str, area: Rect, menu: Obj) -> Pin needs { Mac, Screens, Desk } {
+    let window = Desk.init_window(Desk.alloc(cls), to_appkit(area), STYLE, 2, false)
+    Desk.set_released(window, false)
+    Desk.set_level(window, FLOATING)
+    // On all spaces, and over full screen apps.
+    Desk.set_behavior(window, 1 | 256)
+    Desk.set_animation(window, 2)
+    Desk.set_hides(window, false)
+    Desk.set_has_shadow(window, true)
+    Desk.move_by_picture(window, true)
+    let view = Desk.content(window)
+    Desk.use_layers(view, true)
+    Desk.set_menu(view, menu)
+    let layer = new_layer(Desk.layer(view), 1.0)
+    // It keeps the size of the window.
+    Desk.set_resizing(layer, 2 | 16)
+    Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: area.w, h: area.h })
+    Desk.set_contents(layer, .Some(picture))
+    let edge = Mac.srgb(0.5, 0.5, 0.5, 0.5)
+    defer Mac.release_cf(edge)
+    Desk.set_border(layer, edge)
+    Desk.set_border_width(layer, 1.0)
+    Pin { window, picture, name: name.clone(), size: area.size(), zoom: 1.0 }
+}
+
+pub fn Pin.show(p: Pin) needs { Desk } { Desk.show(p.window, .None) }
+
+pub fn Pin.close(p: Pin) needs { Mac, Desk } {
+    Desk.hide(p.window, .None)
+    Desk.release(p.window)
+    Mac.release_cf(p.picture)
+}
+
+/// The zoom after scrolling `by`, between a tenth and five times.
+pub fn zoomed(zoom: f64, by: f64) -> f64 { std.num.max(std.num.min(zoom * (1.0 + std.num.max(std.num.min(by, 40.0), -40.0) / 200.0), 5.0), 0.1) }
+
+/// `r` with another size around the same center.
+pub fn Rect.resized(r: Rect, size: Size) -> Rect { Rect { x: r.x + (r.w - size.w) / 2.0, y: r.y + (r.h - size.h) / 2.0, w: size.w, h: size.h } }
+
+/// Hears an event of its window. `None` leaves it to macOS, which moves the window and opens the menu.
+pub fn Pin.hear(mut p: Pin, event: Obj) -> Option<PinWish> needs { Desk } {
+    let kind = Desk.kind(event)
+    if kind == LEFT_DOWN && Desk.clicks(event) == 2 { return .Some(.Close) }
+    if kind == SCROLLED {
+        p.zoom = zoomed(p.zoom, Desk.scrolled_y(event))
+        Desk.set_window_frame(p.window, Desk.frame_of(p.window).resized(Size { w: (p.size.w * p.zoom).round(), h: (p.size.h * p.zoom).round() }), true)
+        return .None
+    }
+    if kind != KEY_DOWN { return .None }
+    if Desk.key_code(event) == ESCAPE { return .Some(.Close) }
+    if (Desk.flags(event) & COMMAND) == 0 { return .None }
+    let key = match Desk.key_text(event) {
+        .Some(t) => text_of(t).lower()
+        .None => ""
+    }
+    if key == "c" { .Some(.Copy) } else if key == "s" { .Some(.Save) } else if key == "w" { .Some(.Close) } else { .None }
+}

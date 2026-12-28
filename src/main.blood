@@ -1,20 +1,28 @@
 /// The app in the menu bar, and its loop.
 namespace shotato
 
-/// Option and Shift, as AppKit counts them.
-priv const OPTION_SHIFT: u64 = 0x80000 | 0x20000
-
 pub bundle Everything = { Capturing, Desk }
 priv bundle Running = { Everything, std.Unsafe, std.sys.Env, std.sys.Fs }
 
-/// All that the app remembers. At most one of the two is open.
+/// All that the app remembers. A capture, the history and a page that is scrolled are never open together.
 priv struct State {
     window_class: Obj
     spanish: bool
-    /// The line of the menu that says whether Shotato opens at login.
-    login: Obj
+    settings: Settings
+    hearer: Hearer
+    /// The lines of the menu that have shortcuts.
+    lines: Vec<(Command, Obj)>
+    /// The menu of pinned pictures.
+    pin_menu: Obj
+    /// The shortcuts that macOS hears for us.
+    keys: Vec<u64> = []
     capture: Option<Overlay> = .None
     past: Option<Gallery> = .None
+    scroll: Option<Scroll> = .None
+    preferences: Option<Preferences> = .None
+    pins: Vec<Pin> = []
+    /// The window of the pin that was clicked last, for its menu.
+    clicked: Option<Obj> = .None
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
@@ -24,16 +32,39 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } {
         let _ = Desk.set_policy(app(), 1)
         Desk.finish_launching(app())
         let spanish = in_spanish()
-        let login = add_menu(spanish)
-        let all = hear_shortcuts()
-        for c in COMMANDS { if c.shortcut() is .Some(s) { all = add_shortcut(s.1, c) && all } }
+        let hearer = make_hearer()
+        make_main_menu(hearer, spanish)
+        let lines = add_menu(hearer, spanish)
+        let state = State { window_class: make_window_class(), spanish, settings: Settings.load(own_store()), hearer, lines, pin_menu: make_pin_menu(hearer, spanish) }
         // Another app may have one of them.
-        if !all { Desk.beep() }
+        if !hear_shortcuts() || !state.use_shortcuts().is_empty() { Desk.beep() }
         if Screens.may_capture() { warm_up() } else { let _ = Screens.ask_to_capture() }
-        let state = State { window_class: make_window_class(), spanish, login }
         Mac.pool_pop(pool)
         while true { if !turn(mut state) { return } }
     } }
+}
+
+/// Makes macOS hear the shortcuts of the settings, and shows them in the menu. Gives the commands whose keys it refused.
+priv fn State.use_shortcuts(mut s: State) -> Vec<Command> needs { Mac, Desk } {
+    s.drop_shortcuts()
+    let refused: Vec<Command> = []
+    for c in SHORTCUTS {
+        let .Some(k) = s.settings.shortcut(c) else { continue }
+        if add_shortcut(k.code, k.carbon(), c) is .Some(key) { s.keys.push(key) } else { refused.push(c) }
+    }
+    for (c, line) in s.lines {
+        let k = s.settings.shortcut(c)
+        // A menu can show only keys that type something.
+        let shown = if k is .Some(keys) && std.text.char_count(keys.name) == 1 { keys.name.lower() } else { "" }
+        Desk.set_line_key(line, ns(shown))
+        Desk.set_line_flags(line, if k is .Some(keys) { keys.flags } else { 0 })
+    }
+    refused
+}
+
+priv fn State.drop_shortcuts(mut s: State) needs { Desk } {
+    for key in s.keys { free_key(.Some(key)) }
+    s.keys.clear()
 }
 
 /// Takes a picture that nobody sees. The first one makes macOS ask whether Shotato may see the screen by itself, and it should do that before a capture covers the question. It also makes the next one faster.
@@ -45,19 +76,40 @@ priv fn warm_up() needs { Everything, std.Unsafe } {
 priv fn turn(mut s: State) -> bool needs { Running } {
     let pool = Mac.pool_push()
     defer Mac.pool_pop(pool)
-    let .Some(event) = Desk.next_event(app(), std.u64.MAX, Desk.never(Desk.date_class()), ns("kCFRunLoopDefaultMode"), true) else { return true }
-    if command_in(event) is .Some(command) {
+    let until = if s.scroll is .Some(scroll) {
+        let now = std.perf.now_ns()
+        Desk.later(Desk.date_class(), if scroll.next > now { (scroll.next - now).to_f64() / 1.0e9 } else { 0.0 })
+    } else { Desk.never(Desk.date_class()) }
+    let event = Desk.next_event(app(), std.u64.MAX, until, ns("kCFRunLoopDefaultMode"), true)
+    if s.scroll is .Some(scroll) && std.perf.now_ns() >= scroll.next { s.step_scroll() }
+    let .Some(e) = event else { return true }
+    if told(e) is .Some(n) {
+        if n > NEW_KEYS {
+            if Command.from_number(n - NEW_KEYS) is .Some(c) { s.wait_for_keys(c) }
+            return true
+        }
+        let .Some(command) = Command.from_number(n) else { return true }
         if command == .Quit { return false }
         s.obey(command)
         return true
     }
-    if !s.hear_capture(event) && !s.hear_past(event) { Desk.send(app(), event) }
+    if !s.hear_keys(e) && !s.hear_capture(e) && !s.hear_past(e) && !s.hear_scroll(e) && !s.hear_pins(e) { Desk.send(app(), e) }
     true
 }
 
 priv fn State.obey(mut s: State, command: Command) needs { Running } {
-    if command == .Cancel { s.cancel(); return }
-    // The shortcut that opens the history closes it too. The rest wait until what is open ends.
+    match command {
+        .Cancel => { s.cancel(); return }
+        .Finish => { s.finish_scroll(); return }
+        .PinCopy | .PinSave | .PinClose | .PinCloseAll => { s.obey_pin(command); return }
+        .OpenAtLogin | .KeepHistory | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
+        _ => {}
+    }
+    // The shortcut to scroll ends it too. Nothing else begins until what is open ends.
+    if s.scroll.is_some() {
+        if command == .Scroll { s.finish_scroll() }
+        return
+    }
     if s.capture.is_some() { return }
     if s.past.is_some() {
         s.close_past()
@@ -67,16 +119,87 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Portion => s.begin(.Picture, false)
         .Everything => s.begin(.Picture, true)
         .Quick => s.begin(.Quick, false)
+        .Scroll => s.begin(.Scroll, false)
         .Words => s.begin(.Words, false)
         .Past => s.open_past()
         .EmptyPast => s.empty_past()
-        .OpenAtLogin => {
-            if !toggle_login() { Desk.beep() }
-            Desk.set_checked(s.login, if opens_at_login() { 1 } else { 0 })
-        }
-        .Quit | .Cancel => {}
+        .Preferences => s.open_preferences()
+        .About => show_about(s.spanish)
+        _ => {}
     }
 }
+
+// Settings
+
+priv fn State.open_preferences(mut s: State) needs { Running } {
+    if s.preferences.is_none() { s.preferences = .Some(Preferences.open(s.hearer, s.settings, s.spanish)) }
+    if s.preferences is .Some(p) {
+        p.refresh(s.settings, [])
+        p.show()
+    }
+}
+
+priv fn State.change(mut s: State, command: Command) needs { Running } {
+    match command {
+        .OpenAtLogin => if !toggle_login() { Desk.beep() }
+        .KeepHistory => { s.settings.keeps_history = !s.settings.keeps_history }
+        .ChooseFolder => if choose_folder() is .Some(path) { s.settings.folder = .Some(path) }
+        .SystemFolder => { s.settings.folder = .None }
+        .FirstShortcuts => { s.settings.shortcuts = first_shortcuts() }
+        _ => {}
+    }
+    s.stop_waiting()
+}
+
+/// The next keys will be those of this command. Until then no shortcut is heard, so that the present ones can be pressed too.
+priv fn State.wait_for_keys(mut s: State, c: Command) needs { Running } {
+    let .Some(p) = std.mem.replace(mut s.preferences, .None) else { return }
+    s.drop_shortcuts()
+    p.waiting = .Some(c)
+    p.refresh(s.settings, [])
+    s.preferences = .Some(move p)
+}
+
+/// What AppKit says when another app comes to the front.
+priv const APP_EVENT: u64 = 13
+priv const LEFT_APP: i16 = 2
+
+/// Uses the settings as they are now, and keeps them.
+priv fn State.stop_waiting(mut s: State) needs { Running } {
+    s.settings.save(own_store())
+    let refused = s.use_shortcuts()
+    let .Some(p) = std.mem.replace(mut s.preferences, .None) else { return }
+    p.waiting = .None
+    p.refresh(s.settings, refused)
+    s.preferences = .Some(move p)
+}
+
+/// Gives a key to the command that waits for it. Says `false` when none does.
+priv fn State.hear_keys(mut s: State, event: Obj) -> bool needs { Running } {
+    let waiting: Option<Command> = if s.preferences is .Some(p) { p.waiting } else { .None }
+    let .Some(c) = waiting else { return false }
+    let kind = Desk.kind(event)
+    if kind == LEFT_DOWN || (kind == APP_EVENT && Desk.subtype(event) == LEFT_APP) {
+        // A click anywhere, or another app, leaves the keys as they were. Until then no shortcut would work.
+        s.stop_waiting()
+        return false
+    }
+    if kind != KEY_DOWN { return false }
+    let alone = match Desk.key_alone(event, 0) {
+        .Some(t) => text_of(t)
+        .None => ""
+    }
+    match typed_keys(Desk.key_code(event).to_u32(), Desk.flags(event), alone) {
+        .Bad => { Desk.beep(); return true }
+        .Never => {}
+        .Nothing => s.settings.assign(c, .None)
+        .Keys { shortcut } => s.settings.assign(c, .Some(shortcut.clone()))
+    }
+    s.stop_waiting()
+    true
+}
+
+// Captures
 
 /// Freezes all displays.
 priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running } {
@@ -101,6 +224,7 @@ priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running }
 /// Escape: ends the text that is being typed, or else what is open.
 priv fn State.cancel(mut s: State) needs { Running } {
     s.close_past()
+    if std.mem.replace(mut s.scroll, .None) is .Some(scroll) { scroll.close() }
     let .Some(o) = std.mem.replace(mut s.capture, .None) else { return }
     if o.cancel() == .Close { o.close(); return }
     o.redraw()
@@ -117,8 +241,24 @@ priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
     match action {
         .Redraw | .Write { .. } => { o.redraw(); s.capture = .Some(move o) }
         .Close => o.close()
+        .Scroll => {
+            let area = o.session.area()
+            o.close()
+            s.begin_scroll(area)
+        }
+        .Pin => {
+            let area = o.session.area()
+            let .Some(picture) = o.finish() else {
+                Desk.beep()
+                s.capture = .Some(move o)
+                return true
+            }
+            o.close()
+            s.keep_picture(picture)
+            s.pin(picture, name_now(), area)
+        }
         .Copy | .Save | .Read => {
-            if deliver(mut o, action) { return true }
+            if s.deliver(mut o, action) { return true }
             // Nothing is lost when it fails: the capture stays.
             Desk.beep()
             o.redraw()
@@ -129,7 +269,7 @@ priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
 }
 
 /// Does what the user wants with the finished picture, and closes the capture. Says `false`, and leaves it open, when that fails.
-priv fn deliver(mut o: Overlay, action: Action) -> bool needs { Running } {
+priv fn State.deliver(s: State, mut o: Overlay, action: Action) -> bool needs { Running } {
     let .Some(picture) = o.finish() else { return false }
     defer Mac.release_cf(picture)
     if action == .Read {
@@ -140,11 +280,101 @@ priv fn deliver(mut o: Overlay, action: Action) -> bool needs { Running } {
     }
     let .Some(data) = png(picture) else { return false }
     let name = name_now()
-    if !(if action == .Save { save_png(data, name) } else { copy_png(data) }) { return false }
+    if !(if action == .Save { save_png(data, name, s.settings.folder) } else { copy_png(data) }) { return false }
     o.close()
-    if !keep(picture, data, name) { Desk.beep() }
+    if s.settings.keeps_history && !keep(picture, data, name) { Desk.beep() }
     true
 }
+
+/// Puts a picture in the history, if the user wants one.
+priv fn State.keep_picture(s: State, picture: Obj) needs { Running } {
+    if !s.settings.keeps_history { return }
+    let ok = if png(picture) is .Some(data) { keep(picture, data, name_now()) } else { false }
+    if !ok { Desk.beep() }
+}
+
+// Pages that are scrolled
+
+priv fn State.begin_scroll(mut s: State, area: Rect) needs { Running } {
+    let best: Option<Display> = .None
+    let most = 0.0f64
+    for d in displays() {
+        let part = d.area.intersect(area)
+        if part.w * part.h > most { most = part.w * part.h; best = .Some(d) }
+    }
+    let .Some(display) = best else { return }
+    let .Some(scroll) = Scroll.open(s.window_class, display, area, s.spanish) else { Desk.beep(); return }
+    scroll.show()
+    s.scroll = .Some(move scroll)
+}
+
+priv fn State.step_scroll(mut s: State) needs { Running } {
+    let .Some(scroll) = std.mem.replace(mut s.scroll, .None) else { return }
+    scroll.step()
+    s.scroll = .Some(move scroll)
+}
+
+/// Copies what was joined.
+priv fn State.finish_scroll(mut s: State) needs { Running } {
+    let .Some(scroll) = std.mem.replace(mut s.scroll, .None) else { return }
+    let ok = if scroll.finish() is .Some(picture) {
+        defer Mac.release_cf(picture)
+        if png(picture) is .Some(data) && copy_png(data) {
+            if s.settings.keeps_history && !keep(picture, data, name_now()) { Desk.beep() }
+            true
+        } else { false }
+    } else { false }
+    if !ok { Desk.beep() }
+    scroll.close()
+}
+
+priv fn State.hear_scroll(mut s: State, event: Obj) -> bool needs { Running } {
+    let wish: Option<ScrollWish> = if s.scroll is .Some(scroll) { scroll.hear(event) } else { .None }
+    let .Some(w) = wish else { return false }
+    match w {
+        .Going => {}
+        .Finish => s.finish_scroll()
+        .Cancel => s.cancel()
+    }
+    true
+}
+
+// Pinned pictures
+
+/// Leaves a picture on the screen, and releases it when it's closed.
+priv fn State.pin(mut s: State, picture: Obj, name: str, area: Rect) needs { Running } {
+    let p = Pin.open(s.window_class, picture, name, area, s.pin_menu)
+    p.show()
+    s.pins.push(move p)
+}
+
+priv fn State.hear_pins(mut s: State, event: Obj) -> bool needs { Running } {
+    let .Some(window) = Desk.window_of(event) else { return false }
+    let .Some(i) = s.pins.find_index() { p => p.window == window } else { return false }
+    if Desk.kind(event) == LEFT_DOWN || Desk.kind(event) == RIGHT_DOWN { s.clicked = .Some(window) }
+    let .Some(wish) = s.pins[i].hear(event) else { return false }
+    s.clicked = .Some(window)
+    s.obey_pin(match wish { .Copy => .PinCopy, .Save => .PinSave, .Close => .PinClose })
+    true
+}
+
+priv fn State.obey_pin(mut s: State, command: Command) needs { Running } {
+    if command == .PinCloseAll {
+        for p in s.pins { p.close() }
+        s.pins.clear()
+        return
+    }
+    let .Some(window) = s.clicked else { return }
+    let .Some(i) = s.pins.find_index() { p => p.window == window } else { return }
+    if command == .PinClose {
+        try { s.pins.swap_remove(i)?.close() } catch { std.NotFound { .. } => return }
+        return
+    }
+    let ok = if png(s.pins[i].picture) is .Some(data) { if command == .PinSave { save_png(data, s.pins[i].name, s.settings.folder) } else { copy_png(data) } } else { false }
+    if !ok { Desk.beep() }
+}
+
+// History
 
 priv fn State.open_past(mut s: State) needs { Running } {
     let .Some(display) = pointed_display() else { return }
@@ -166,7 +396,12 @@ priv fn State.hear_past(mut s: State, event: Obj) -> bool needs { Running } {
         (.Close, _) => true
         (.Redraw, _) | (_, .None) => false
         (.Copy, .Some(name)) => use_past(name) { data => copy_png(data) }
-        (.Save, .Some(name)) => use_past(name) { data => save_png(data, name) }
+        (.Save, .Some(name)) => use_past(name) { data => save_png(data, name, s.settings.folder) }
+        (.Pin, .Some(name)) => {
+            let picture = read_picture(past_file(name))
+            if picture is .Some(p) { s.pin(p, name, place_for(p)) } else { Desk.beep() }
+            picture.is_some()
+        }
         (.Forget, .Some(name)) => {
             forget(name)
             g.drop_chosen()
@@ -194,54 +429,106 @@ priv fn State.empty_past(s: State) needs { Running } {
     if confirm(question) { forget_old(0) }
 }
 
-/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs. Gives the line about opening at login.
-priv fn add_menu(spanish: bool) -> Obj needs { Mac, Desk, std.Unsafe } {
+/// Where a picture from the history is pinned: in the middle of the display with the pointer, as large as it was or as fits.
+priv fn place_for(picture: Obj) -> Rect needs { Mac, Screens } {
+    let .Some(d) = pointed_display() else { return Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 } }
+    fit(Size { w: Mac.picture_width(picture).to_f64() / d.scale, h: Mac.picture_height(picture).to_f64() / d.scale }, d.area.grow(-60.0))
+}
+
+// Menus
+
+/// The object that hears of clicks in menus and settings. It lives as long as the app.
+pub fn make_hearer() -> Hearer needs { Desk } {
+    let cls = Desk.new_class(Desk.object_class(), c"ShotatoMenu", 0) ?? Desk.object_class()
+    let action = Desk.selector(c"shotatoChosen:")
+    let _ = Desk.add_action(cls, action, Desk.menu_chosen(), c"v@:@")
+    Desk.finish_class(cls)
+    Hearer { target: Desk.make(cls), action }
+}
+
+/// Adds a line that gives a command. The menu keeps it.
+priv fn add_command(menu: Obj, h: Hearer, c: Command, title: str, key: str) -> Obj needs { Mac, Desk } {
+    let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(title), h.action, ns(key))
+    Desk.set_target(line, h.target)
+    Desk.set_tag(line, c.number())
+    Desk.add_line(menu, line)
+    Desk.release(line)
+    line
+}
+
+/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs. Gives the lines that have shortcuts.
+priv fn add_menu(h: Hearer, spanish: bool) -> Vec<(Command, Obj)> needs { Mac, Desk, std.Unsafe } {
     let item = Desk.retain(Desk.new_item(Desk.system_bar(Desk.bar_class()), -2.0))
     if Desk.item_button(item) is .Some(button) {
         Desk.set_tip(button, ns("Shotato"))
         if menu_icon() is .Some(icon) { Desk.set_image(button, icon) }
     }
-    let cls = Desk.new_class(Desk.object_class(), c"ShotatoMenu", 0) ?? Desk.object_class()
-    let chosen = Desk.selector(c"shotatoChosen:")
-    let _ = Desk.add_action(cls, chosen, Desk.menu_chosen(), c"v@:@")
-    Desk.finish_class(cls)
-    let target = Desk.make(cls)
     let menu = Desk.make(Desk.menu_class())
-    let login = menu
-    for c in COMMANDS {
-        if c == .Cancel { continue }
-        if c == .Past || c == .OpenAtLogin { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
-        let key = match c.shortcut() {
-            .Some(s) => s.0.clone()
-            .None => ""
-        }
-        let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(c.title(spanish)), chosen, ns(key))
-        Desk.set_target(line, target)
-        Desk.set_tag(line, c.number())
-        Desk.set_line_flags(line, OPTION_SHIFT)
-        Desk.add_line(menu, line)
-        if c == .OpenAtLogin {
-            Desk.set_checked(line, if opens_at_login() { 1 } else { 0 })
-            login = line
-        }
-        // The menu keeps its lines.
-        Desk.release(line)
+    let lines: Vec<(Command, Obj)> = []
+    for c in SHORTCUTS {
+        if c == .Past { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
+        lines.push((c, add_command(menu, h, c, c.title(spanish), "")))
     }
+    Desk.add_line(menu, Desk.separator(Desk.line_class()))
+    let _ = add_command(menu, h, .Preferences, Command.Preferences.title(spanish), ",")
+    let _ = add_command(menu, h, .About, Command.About.title(spanish), "")
+    Desk.add_line(menu, Desk.separator(Desk.line_class()))
+    let _ = add_command(menu, h, .Quit, Command.Quit.title(spanish), "")
     Desk.set_menu(item, menu)
-    login
+    lines
 }
 
-/// What the menu says.
+priv fn make_pin_menu(h: Hearer, spanish: bool) -> Obj needs { Mac, Desk } {
+    let menu = Desk.make(Desk.menu_class())
+    for c in [Command.PinCopy, .PinSave, .PinClose, .PinCloseAll] {
+        if c == .PinClose { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
+        let _ = add_command(menu, h, c, c.title(spanish), "")
+    }
+    menu
+}
+
+/// The menu of the app at the top of the screen. It's never seen, but macOS looks in it for ⌘V in a text or ⌘W in a window.
+pub fn make_main_menu(h: Hearer, spanish: bool) needs { Mac, Desk } {
+    let main = Desk.make(Desk.menu_class())
+    let own = add_submenu(main)
+    let _ = add_command(own, h, .Preferences, Command.Preferences.title(spanish), ",")
+    let _ = add_command(own, h, .Quit, Command.Quit.title(spanish), "q")
+    let edit = add_submenu(main)
+    let known = [(c"undo:", "z"), (c"redo:", "Z"), (c"cut:", "x"), (c"copy:", "c"), (c"paste:", "v"), (c"selectAll:", "a"), (c"performClose:", "w")]
+    for (action, key) in known {
+        // Without a target, whatever has the keyboard hears of it.
+        let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(key), Desk.selector(action), ns(key))
+        Desk.add_line(edit, line)
+        Desk.release(line)
+    }
+    Desk.set_main_menu(app(), main)
+}
+
+priv fn add_submenu(main: Obj) -> Obj needs { Mac, Desk } {
+    let menu = Desk.make(Desk.menu_class())
+    let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(""), Desk.selector(c"submenuAction:"), ns(""))
+    Desk.set_submenu(line, menu)
+    Desk.add_line(main, line)
+    Desk.release(line)
+    menu
+}
+
+/// What the menus and the settings say.
 pub fn Command.title(c: Command, spanish: bool) -> str {
     match c {
         .Portion => if spanish { "Capturar una porción" } else { "Capture Portion" }
         .Everything => if spanish { "Capturar toda la pantalla" } else { "Capture Full Screen" }
         .Quick => if spanish { "Captura rápida" } else { "Quick Capture" }
+        .Scroll => if spanish { "Captura con desplazamiento" } else { "Scrolling Capture" }
         .Words => if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }
         .Past => if spanish { "Historial" } else { "History" }
-        .EmptyPast => if spanish { "Vaciar historial…" } else { "Empty History…" }
-        .OpenAtLogin => if spanish { "Abrir al iniciar sesión" } else { "Open at Login" }
+        .Preferences => if spanish { "Ajustes…" } else { "Settings…" }
+        .About => if spanish { "Acerca de Shotato" } else { "About Shotato" }
         .Quit => if spanish { "Salir de Shotato" } else { "Quit Shotato" }
-        .Cancel => ""
+        .PinCopy => if spanish { "Copiar" } else { "Copy" }
+        .PinSave => if spanish { "Guardar" } else { "Save" }
+        .PinClose => if spanish { "Cerrar" } else { "Close" }
+        .PinCloseAll => if spanish { "Cerrar todas las fijadas" } else { "Close All Pinned" }
+        .EmptyPast | .OpenAtLogin | .KeepHistory | .ChooseFolder | .SystemFolder | .FirstShortcuts | .Cancel | .Finish => ""
     }
 }

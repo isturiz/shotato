@@ -5,9 +5,10 @@ through `extern service`s.
 
 - `blood guide` has the language, `blood guide std` the standard library, `blood guide ffi` how to call
   macOS. Blood is newer than most training data: look things up instead of recalling them.
-- Before a commit: `blood check src`, `blood lint src`, `blood test src` and `blood run
+- Before a commit: `blood check src`, `blood lint FILE` for what changed, `blood test src` and `blood run
   shotato.rehearsal.main`, which goes through a capture with real events in a hidden window. A `blood
-  check` without `src` always complains about 7 functions of the `objc` package that aren't used here.
+  check` without `src`, or `blood lint src`, complains about 7 functions of the `objc` package that
+  aren't used here, and so does linting some of the files.
 - `blood run shotato.probe.main -- FILE.png` draws a made-up capture, to see changes in how it looks.
 - State lives in the main loop. A callback of macOS only posts an event for it (`tell`).
 - What can be decided without a screen goes in plain functions with tests. Calls to macOS stay thin.

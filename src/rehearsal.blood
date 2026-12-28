@@ -17,6 +17,13 @@ extern service Stage {
     fn new_event(place: u64, family: u32, kind: u32, time: f64, flags: u32, mut out: u64) -> i32 = "CreateEvent"
     fn set_key(e: u64, name: u32, kind: u32, size: u64, id: Shortcut) -> i32 = "SetEventParameter"
     fn send_to(e: u64, target: shotato.Obj) -> i32 = "SendEventToEventTarget"
+    @objc("bitmapImageRepForCachingDisplayInRect:") fn new_copy(v: shotato.Obj, move area: shotato.Rect) -> shotato.Obj
+    @objc("cacheDisplayInRect:toBitmapImageRep:") fn copy_view(v: shotato.Obj, move area: shotato.Rect, to: shotato.Obj)
+    @objc("representationUsingType:properties:") fn as_file(r: shotato.Obj, kind: u64, how: shotato.Obj) -> shotato.Obj
+    @objc("bounds") fn bounds(v: shotato.Obj) -> shotato.Rect
+    @objc("title") fn title(o: shotato.Obj) -> shotato.Obj
+    @objc("performClick:") fn click(o: shotato.Obj, sender: Option<shotato.Obj>)
+    @objc("mainMenu") fn main_menu(app: shotato.Obj) -> Option<shotato.Obj>
     @objc("insertText:replacementRange:") fn insert(v: shotato.Obj, text: shotato.Obj, move at: Span)
 }
 
@@ -82,7 +89,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()
-        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + across() + in_a_folder() }
+        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + settings() + scrolling() + pins() + across() + in_a_folder() }
     } }
     if wrong == 0 { 0 } else { 1 }
 }
@@ -136,7 +143,43 @@ fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
         let h = shotato.Mac.picture_height(p.picture)
         wrong += expect(w == (p.area.w * p.scale).round().to_u64() && h == (p.area.h * p.scale).round().to_u64(), "$w x $h is every pixel")
     }
-    wrong
+    // The screen may change between two pictures, so it gets three chances.
+    for _ in 0..2 { if part_of(all[0]) == 0 { return wrong } }
+    wrong + part_of(all[0])
+}
+
+/// Points at a part of a display, as for a page that is scrolled, and compares it with a picture of all of it.
+fn part_of(d: shotato.Display) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    // The upper left corner has the menu bar, which stays as it is for a moment.
+    let area = shotato.Rect { x: d.area.x + 20.0, y: d.area.y, w: 300.0, h: 100.0 }
+    let .Some(s) = shotato.Scroll.open(shotato.make_window_class(), d, area, true) else { return expect(false, "a part of a display can be captured") }
+    if shotato.Canvas.open(shotato.Rect { x: 0.0, y: 0.0, ..s.sheet.area }, 2.0, .None) is .Some(c) {
+        defer c.close()
+        c.layers(shotato.Desk.layer(shotato.Desk.content(s.panel)), shotato.Rect { x: 0.0, y: 0.0, ..s.sheet.area })
+        if c.picture() is .Some(p) {
+            defer shotato.Mac.release_cf(p)
+            if shotato.png(p) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/scroll.png"), true) }
+        }
+    }
+    let start = std.perf.now_ns()
+    for _ in 0..10 { s.step() }
+    std.sys.Stdio.eprintln("a step takes ${(std.perf.now_ns() - start) / 10000} us")
+    let wrong = expect(s.stitch.rows() == (area.h * d.scale).round().to_u64(), "what doesn't move doesn't grow")
+    let .Some(part) = s.finish() else { return expect(false, "there is a picture of the part") }
+    defer shotato.Mac.release_cf(part)
+    s.close()
+    let photos = shotato.photograph([d])
+    defer release_all(photos)
+    let .Some(cut) = shotato.finish(photos, shotato.Session { stage: .Ready { area }, ..shotato.Session.start([d.area], [], at(0.0, 0.0), .Picture) }) else { return wrong + 1 }
+    defer shotato.Mac.release_cf(cut)
+    let space = shotato.Mac.named_space(shotato.Mac.srgb_name().read())
+    defer shotato.Mac.release_cf(space)
+    let .Some(a) = shotato.pixels_in(part, space) else { return wrong + 1 }
+    let .Some(b) = shotato.pixels_in(cut, space) else { return wrong + 1 }
+    if a.len() != b.len() { return wrong + expect(false, "both have the same size") }
+    let far = 0u64
+    for i in 0..a.len() { if std.num.max(a[i], b[i]) - std.num.min(a[i], b[i]) > 12 { far += 1 } }
+    wrong + expect(far * 50 < a.len(), "a part has the same pixels as in the whole ($far of ${a.len()} differ)")
 }
 
 fn release_all(photos: Vec<shotato.Photo>) needs { shotato.Mac } { for p in photos { shotato.Mac.release_cf(p.picture) } }
@@ -171,7 +214,7 @@ fn history(home: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.
         let all = shotato.Screens.screens(shotato.Screens.screen_class())
         let area = shotato.Rect { x: 0.0, y: 0.0, w: 960.0, h: HEIGHT }
         let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(all, 0) }
-        let g = shotato.Gallery.open(shotato.make_window_class(), display, shotato.past(), true)
+        let g = shotato.Gallery.open(shotato.make_window_class(), display, shotato.past(), false)
         wrong += expect(g.chosen() == .Some("2026-12-28 09.33.00.000"), "the newest comes first")
         wrong += expect(press(mut g, 124) == .Some(.Redraw) && g.chosen() == .Some("2026-12-28 09.32.00.000"), "arrow keys go along the row")
         wrong += expect(press(mut g, 36) == .Some(.Copy), "Return copies one again")
@@ -194,6 +237,109 @@ fn history(home: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.
         shotato.forget_old(0)
         wrong + expect(shotato.past().is_empty(), "the history can be emptied")
     }
+}
+
+/// The settings: kept, read back, and shown in their window. They go to a place of their own, which is removed.
+fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let name = shotato.ns("io.github.isturiz.shotato.rehearsal")
+    let .Some(store) = shotato.Desk.defaults_of(shotato.Desk.alloc(shotato.Desk.defaults_class()), name) else { return expect(false, "settings can be kept") }
+    defer shotato.Desk.release(store)
+    defer shotato.Desk.forget_settings(store, name)
+    let wrong = expect(shotato.Settings.load(store) == shotato.Settings.first(), "without settings, those of the start are used")
+    let s = shotato.Settings.first()
+    s.assign(.Portion, .Some(shotato.Shortcut { code: 7, flags: shotato.COMMAND | shotato.SHIFT, name: "X" }))
+    s.assign(.Past, .None)
+    s.keeps_history = false
+    s.folder = .Some("/tmp/Mis capturas")
+    s.save(store)
+    wrong += expect(shotato.Settings.load(store) == s, "settings are kept")
+
+    let h = shotato.make_hearer()
+    let p = shotato.Preferences.open(h, s, false)
+    wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⇧⌘X" && shotato.text_of(Stage.title(p.keys[5])) == "—", "the window shows the shortcuts")
+    Stage.click(p.keys[1], .None)
+    let asked: Option<i64> = .None
+    for _ in 0..50 {
+        let .Some(e) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 1.0), shotato.ns("kCFRunLoopDefaultMode"), true) else { break }
+        if shotato.told(e) is .Some(n) { asked = .Some(n); break }
+    }
+    wrong += expect(asked == .Some(shotato.NEW_KEYS + shotato.Command.Everything.number()), "a click on one asks for its new keys")
+    p.waiting = .Some(.Everything)
+    p.refresh(s, [.Portion])
+    wrong += expect(shotato.text_of(Stage.title(p.keys[0])).contains("⚠") && shotato.text_of(Stage.title(p.keys[1])) == "Press the keys…", "it says which keys are refused, and which are awaited")
+    p.waiting = .None
+    p.refresh(shotato.Settings { folder: .Some("/Users/you/Pictures/Captures"), ..shotato.Settings.first() }, [])
+    let view = shotato.Desk.content(p.window)
+    let copy = Stage.new_copy(view, Stage.bounds(view))
+    Stage.copy_view(view, Stage.bounds(view), copy)
+    let _ = shotato.Mac.write_data(Stage.as_file(copy, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns("build/settings.png"), true)
+    shotato.Desk.release(p.window)
+
+    shotato.make_main_menu(h, true)
+    wrong + expect(Stage.main_menu(shotato.app()) is .Some(_), "there is a menu for pasting and closing")
+}
+
+/// Scrolls through a long page of drawn text, with a header that stays, and compares what is joined with the page.
+fn scrolling() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let page = shotato.Rect { x: 0.0, y: 0.0, w: 900.0, h: 4000.0 }
+    let .Some(c) = shotato.Canvas.open(page, 2.0, .None) else { return 1 }
+    defer c.close()
+    c.fill(page, 0.0, shotato.WHITE, 1.0)
+    let look = shotato.ink(14.0, 0.0, shotato.BLACK)
+    for i in 0..190 { c.text("$i. Entre pitos y flautas, la patata número ${i * i % 977} rodó cuesta abajo hasta el renglón $i", at(40.0 + (i % 5).to_f64() * 12.0, 60.0 + i.to_f64() * 20.7), look) }
+    let .Some(tall) = c.picture() else { return 1 }
+    defer shotato.Mac.release_cf(tall)
+    let space = shotato.Mac.named_space(shotato.Mac.srgb_name().read())
+    defer shotato.Mac.release_cf(space)
+    let .Some(all) = shotato.pixels_in(tall, space) else { return 1 }
+
+    let row = 1800u64 * 4
+    let head = 88u64
+    let height = 1400u64
+    let bar = Vec.filled<u8>(head * row, 70)
+    let s = shotato.Stitch.start(1800, height, view_of(all, bar, 0, height))
+    let slowest = 0u64
+    let lost = 0u64
+    let top = 0u64
+    // Slow, fast, and back a little, as a hand does it.
+    for by in [6i64, 40, 133, 300, 700, 900, -250, 80, 500, 611, 1, 777, 850, 410] {
+        top = (top.to_i64() + by).to_u64()
+        let next = view_of(all, bar, top, height)
+        let start = std.perf.now_ns()
+        if s.add(next) == .Lost { lost += 1 }
+        slowest = std.num.max(slowest, std.perf.now_ns() - start)
+    }
+    std.sys.Stdio.eprintln("      joined ${s.rows()} rows, at most ${slowest / 1000000} ms for each picture")
+    let wrong = expect(lost == 0 && s.rows() == top + height, "a page is followed while it's scrolled")
+    let result = s.result()
+    wrong += expect(result[0..head * row] == bar && result[head * row..result.len()] == all[head * row..(top + height) * row], "every pixel is that of the page, and the header is there once")
+    let .Some(p) = shotato.picture_from(result, 1800, s.rows(), space) else { return wrong + expect(false, "there is a picture") }
+    defer shotato.Mac.release_cf(p)
+    wrong + expect(shotato.Mac.picture_height(p) == s.rows(), "it becomes a picture")
+}
+
+/// What is seen of a page from row `top`, below a header.
+fn view_of(all: Vec<u8>, bar: Vec<u8>, top: u64, height: u64) -> Vec<u8> {
+    let row = 1800u64 * 4
+    let out = bar.clone()
+    out.push_bytes(all[top * row + bar.len()..(top + height) * row])
+    out
+}
+
+/// Pins a picture without showing it, and goes over it as a user would.
+fn pins() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let area = shotato.Rect { x: 100.0, y: 80.0, w: 200.0, h: 100.0 }
+    let .Some(c) = shotato.Canvas.open(area, 2.0, .None) else { return 1 }
+    defer c.close()
+    c.fill(area, 0.0, shotato.PAINTS[2], 1.0)
+    let .Some(picture) = c.picture() else { return 1 }
+    let p = shotato.Pin.open(shotato.make_window_class(), picture, "test", area, shotato.Desk.make(shotato.Desk.menu_class()))
+    let wrong = expect(shotato.Desk.frame_of(p.window) == shotato.to_appkit(area), "a pin stays where it was captured")
+    let .Some(one) = Stage.mouse(shotato.Screens.event_class(), DOWN, at(5.0, 5.0), 0, 0.0, Stage.number(p.window), .None, 0, 1, 1.0) else { return 1 }
+    let .Some(two) = Stage.mouse(shotato.Screens.event_class(), DOWN, at(5.0, 5.0), 0, 0.0, Stage.number(p.window), .None, 0, 2, 1.0) else { return 1 }
+    wrong += expect(p.hear(one) is .None && p.hear(two) == .Some(.Close), "a double click closes it, and one click doesn't")
+    p.close()
+    wrong
 }
 
 /// Selects across two displays, the second one lower and with fewer pixels.
@@ -234,11 +380,11 @@ fn shortcut() -> bool needs { Rehearsing } {
     let e: u64 = 0
     // 'keyb', 5 for a shortcut that is pressed, then '----' and 'hkid'.
     if Stage.new_event(0, 0x6b657962, 5, 0.0, 0, mut e) != 0 { return false }
-    if Stage.set_key(e, 0x2d2d2d2d, 0x686b6964, 8, Shortcut { owner: 0x53686f74, id: 2 }) != 0 { return false }
+    if Stage.set_key(e, 0x2d2d2d2d, 0x686b6964, 8, Shortcut { owner: 0x53686f74, id: shotato.Command.Words.number().to_u32() }) != 0 { return false }
     if Stage.send_to(e, shotato.Desk.hot_key_target()) != 0 { return false }
     for _ in 0..50 {
         let .Some(found) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 1.0), shotato.ns("kCFRunLoopDefaultMode"), true) else { return false }
-        if shotato.command_in(found) is .Some(c) { return c == .Words }
+        if shotato.told(found) is .Some(n) { return shotato.Command.from_number(n) == .Some(.Words) }
     }
     false
 }
