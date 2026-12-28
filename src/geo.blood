@@ -1,0 +1,104 @@
+/// Places on a screen, in points from its top left corner.
+namespace shotato
+
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Point { pub x: f64, pub y: f64 }
+
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Size { pub w: f64, pub h: f64 }
+
+@derive(Copy, Eq, Show) @repr(C)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn Point.offset(p: Point, dx: f64, dy: f64) -> Point { Point { x: p.x + dx, y: p.y + dy } }
+
+pub fn Point.distance(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// The rectangle with these two opposite corners, in any order.
+pub fn Rect.between(a: Point, b: Point) -> Rect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Rect { x, y, w: std.num.max(a.x, b.x) - x, h: std.num.max(a.y, b.y) - y }
+}
+
+pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
+pub fn Rect.origin(r: Rect) -> Point { Point { x: r.x, y: r.y } }
+pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
+pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
+
+pub fn Rect.contains(r: Rect, p: Point) -> bool { p.x >= r.x && p.y >= r.y && p.x < r.right() && p.y < r.bottom() }
+
+pub fn Rect.offset(r: Rect, dx: f64, dy: f64) -> Rect { Rect { x: r.x + dx, y: r.y + dy, ..r } }
+
+/// Grows on each side, or shrinks when `by` is negative.
+pub fn Rect.grow(r: Rect, by: f64) -> Rect { Rect { x: r.x - by, y: r.y - by, w: r.w + by * 2.0, h: r.h + by * 2.0 } }
+
+/// What both have in common. Its size is 0 when that's nothing.
+pub fn Rect.intersect(a: Rect, b: Rect) -> Rect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let w = std.num.min(a.right(), b.right()) - x
+    let h = std.num.min(a.bottom(), b.bottom()) - y
+    Rect { x, y, w: std.num.max(w, 0.0), h: std.num.max(h, 0.0) }
+}
+
+/// Moves `r` inside of `area` without changing its size.
+pub fn Rect.keep_in(r: Rect, area: Rect) -> Rect {
+    let x = std.num.max(std.num.min(r.x, area.right() - r.w), area.x)
+    let y = std.num.max(std.num.min(r.y, area.bottom() - r.h), area.y)
+    Rect { x, y, ..r }
+}
+
+/// The smallest rectangle of whole pixels that covers `r`, still in points.
+pub fn Rect.to_pixels(r: Rect, scale: f64) -> Rect {
+    let x = (r.x * scale).floor() / scale
+    let y = (r.y * scale).floor() / scale
+    Rect { x, y, w: (r.right() * scale).ceil() / scale - x, h: (r.bottom() * scale).ceil() / scale - y }
+}
+
+/// A place to take hold of a selection, to change its size.
+@derive(Copy, Eq, Show)
+pub enum Handle { TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left }
+
+pub const HANDLES: [Handle; 8] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left]
+
+pub fn Handle.place(h: Handle, r: Rect) -> Point {
+    let c = r.center()
+    match h {
+        .TopLeft => r.origin()
+        .Top => Point { x: c.x, y: r.y }
+        .TopRight => Point { x: r.right(), y: r.y }
+        .Right => Point { x: r.right(), y: c.y }
+        .BottomRight => Point { x: r.right(), y: r.bottom() }
+        .Bottom => Point { x: c.x, y: r.bottom() }
+        .BottomLeft => Point { x: r.x, y: r.bottom() }
+        .Left => Point { x: r.x, y: c.y }
+    }
+}
+
+/// The handle under `p`, reaching a little further than it looks.
+pub fn Rect.handle_at(r: Rect, p: Point, reach: f64) -> Option<Handle> {
+    for h in HANDLES { if h.place(r).distance(p) <= reach { return .Some(h) } }
+    .None
+}
+
+/// `r` with the side or corner of `h` pulled to `p`. Pulled past the opposite side, it turns over.
+pub fn Rect.pull(r: Rect, h: Handle, p: Point) -> Rect {
+    let a = r.origin()
+    let b = Point { x: r.right(), y: r.bottom() }
+    match h {
+        .TopLeft => Rect.between(p, b)
+        .Top => Rect.between(Point { x: a.x, y: p.y }, b)
+        .TopRight => Rect.between(Point { x: a.x, y: p.y }, Point { x: p.x, y: b.y })
+        .Right => Rect.between(a, Point { x: p.x, y: b.y })
+        .BottomRight => Rect.between(a, p)
+        .Bottom => Rect.between(a, Point { x: b.x, y: p.y })
+        .BottomLeft => Rect.between(Point { x: p.x, y: a.y }, Point { x: b.x, y: p.y })
+        .Left => Rect.between(Point { x: p.x, y: a.y }, b)
+    }
+}

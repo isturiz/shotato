@@ -1,0 +1,48 @@
+namespace shotato
+
+priv const BOX: Rect = Rect { x: 10.0, y: 20.0, w: 30.0, h: 40.0 }
+
+test "a rectangle comes out the same from any two opposite corners" {
+    let a = Point { x: 10.0, y: 20.0 }
+    let b = Point { x: 40.0, y: 60.0 }
+    assert Rect.between(a, b) == BOX
+    assert Rect.between(b, a) == BOX
+    assert Rect.between(Point { x: 40.0, y: 20.0 }, Point { x: 10.0, y: 60.0 }) == BOX
+}
+
+test "the far edges are outside" {
+    assert BOX.contains(Point { x: 10.0, y: 20.0 })
+    assert !BOX.contains(Point { x: 40.0, y: 30.0 })
+    assert !BOX.contains(Point { x: 20.0, y: 60.0 })
+}
+
+test "rectangles apart have nothing in common" {
+    assert BOX.intersect(BOX.offset(100.0, 0.0)).is_empty()
+    assert BOX.intersect(BOX.offset(10.0, 10.0)) == Rect { x: 20.0, y: 30.0, w: 20.0, h: 30.0 }
+}
+
+test "keeping inside moves, but doesn't shrink" {
+    let area = Rect { x: 0.0, y: 0.0, w: 100.0, h: 100.0 }
+    assert BOX.offset(500.0, -500.0).keep_in(area) == Rect { x: 70.0, y: 0.0, ..BOX }
+}
+
+test "whole pixels cover what was selected" {
+    let r = Rect { x: 1.2, y: 1.6, w: 2.0, h: 2.0 }
+    assert r.to_pixels(2.0) == Rect { x: 1.0, y: 1.5, w: 2.5, h: 2.5 }
+    assert BOX.to_pixels(2.0) == BOX
+}
+
+test "each handle moves only its own sides" {
+    let to = Point { x: 0.0, y: 0.0 }
+    assert BOX.pull(.TopLeft, to) == Rect { x: 0.0, y: 0.0, w: 40.0, h: 60.0 }
+    assert BOX.pull(.Top, to) == Rect { x: 10.0, y: 0.0, w: 30.0, h: 60.0 }
+    assert BOX.pull(.Left, to) == Rect { x: 0.0, y: 20.0, w: 40.0, h: 40.0 }
+    // Past the opposite side.
+    assert BOX.pull(.Right, to) == Rect { x: 0.0, y: 20.0, w: 10.0, h: 40.0 }
+    assert BOX.pull(.BottomRight, to) == Rect { x: 0.0, y: 0.0, w: 10.0, h: 20.0 }
+}
+
+test "handles are found at their places, and not in the middle" {
+    for h in HANDLES { assert BOX.handle_at(h.place(BOX), 4.0) == .Some(h) }
+    assert BOX.handle_at(BOX.center(), 4.0) is .None
+}
