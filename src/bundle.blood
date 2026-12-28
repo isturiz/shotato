@@ -50,7 +50,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
         return 1
     }
     let signer = std.sys.Env.var("SIGN_ID").unwrap_or("-")
-    if !step("/usr/bin/codesign", ["--force", "--sign", signer, "--timestamp=none", app.clone()])? { return 1 }
+    // Apple's time in the signature proves that the certificate was valid then, so the app outlives it. Without a certificate there is nothing to prove.
+    let time = if signer == "-" { "--timestamp=none" } else { "--timestamp" }
+    if !step("/usr/bin/codesign", ["--force", "--sign", signer, time, app.clone()])? { return 1 }
     std.sys.Stdio.write_out("$app\n")?
     0
 }
