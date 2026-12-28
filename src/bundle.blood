@@ -1,0 +1,56 @@
+/// Makes the app: `blood run shotato.bundle.main` builds `build/Shotato.app` and signs it for this Mac.
+///
+/// macOS ties the permission to record the screen to the signature. With the name of a certificate in `SIGN_ID` it survives the next build, and without one macOS asks again.
+namespace shotato.bundle
+
+priv const NAME: str = "Shotato"
+priv const VERSION: str = "0.1.0"
+
+priv fn info_plist() -> str {
+    let rows: Vec<(str, str)> = [
+        ("CFBundleName", NAME), ("CFBundleDisplayName", NAME), ("CFBundleExecutable", NAME), ("CFBundleIdentifier", "io.github.isturiz.shotato")
+        ("CFBundleIconFile", NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", VERSION), ("CFBundleVersion", VERSION)
+        ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSMinimumSystemVersion", "14.0")
+        ("LSApplicationCategoryType", "public.app-category.graphics-design"), ("NSPrincipalClass", "NSApplication")
+    ]
+    let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
+    for (key, value) in rows { out.push("\t<key>$key</key>\n\t<string>$value</string>\n") }
+    // It lives in the menu bar, without an icon in the Dock.
+    out.push("\t<key>LSUIElement</key>\n\t<true/>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n")
+    out
+}
+
+/// Runs a program and shows what it says when it fails. It gets only a few variables: `blood run` leaves one behind that keeps another `blood` from choosing its version.
+priv fn step(program: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    let env: Vec<str> = []
+    for name in ["HOME", "PATH", "TMPDIR", "USER"] { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
+    cmd.env = .Some(env)
+    for a in args { std.sys.arg(mut cmd, a) }
+    let out = std.sys.Process.run_status(cmd)?
+    if out.status is .Code { code: 0 } { return true }
+    std.sys.Stdio.eprintln("$program failed:\n${out.stdout}${out.stderr}")
+    false
+}
+
+/// `blood run shotato.bundle.main -- [FOLDER]`, from the project's folder. The folder is `build` when none is given.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let folder = if args.is_empty() { "build" } else { args[0].clone() }
+    let app = "$folder/$NAME.app"
+    let blood = "${std.sys.Env.var("HOME").unwrap_or("")}/.blood/bin/blood"
+    std.sys.Fs.make_dir_all("$app/Contents/MacOS")?
+    std.sys.Fs.make_dir_all("$app/Contents/Resources")?
+    if !step(blood, ["build", "--release", "shotato.main", "-o", "$app/Contents/MacOS/$NAME"])? { return 1 }
+    std.sys.Fs.write("$app/Contents/Info.plist", std.bytes.of_str(info_plist()))?
+    let icon = "$app/Contents/Resources/$NAME.icns"
+    let drawn = provide { std.Unsafe } { provide { shotato.Mac } { shotato.write_icon(icon) } }
+    if !drawn {
+        std.sys.Stdio.eprintln("can't write $icon")
+        return 1
+    }
+    let signer = std.sys.Env.var("SIGN_ID").unwrap_or("-")
+    if !step("/usr/bin/codesign", ["--force", "--sign", signer, "--timestamp=none", app.clone()])? { return 1 }
+    std.sys.Stdio.write_out("$app\n")?
+    0
+}
