@@ -53,6 +53,14 @@ pub extern service Desk {
     fn drop_hot_key(key: u64) -> i32 = "UnregisterEventHotKey"
     fn hot_key_of(e: Obj, name: u32, kind: u32, actual: u64, size: u64, got: u64, mut out: HotKey) -> i32 = "GetEventParameter"
     fn beep() = "NSBeep"
+    @objc("scrollingDeltaX") fn scrolled_x(e: Obj) -> f64
+    @objc("scrollingDeltaY") fn scrolled_y(e: Obj) -> f64
+    @objc("activateIgnoringOtherApps:") fn activate(app: Obj, always: bool)
+    @objc_class("NSAlert") fn alert_class() -> Obj
+    @objc("setMessageText:") fn ask(alert: Obj, text: Obj)
+    @objc("setInformativeText:") fn explain(alert: Obj, text: Obj)
+    @objc("addButtonWithTitle:") fn add_answer_button(alert: Obj, title: Obj) -> Obj
+    @objc("runModal") fn answer_of(alert: Obj) -> i64
 
     // Windows and layers
     @objc("alloc") fn alloc(cls: Obj) -> Obj
@@ -65,6 +73,8 @@ pub extern service Desk {
     @objc("setReleasedWhenClosed:") fn set_released(w: Obj, on: bool)
     @objc("setAcceptsMouseMovedEvents:") fn set_moves(w: Obj, on: bool)
     @objc("setAnimationBehavior:") fn set_animation(w: Obj, kind: i64)
+    @objc("setOpaque:") fn set_opaque(w: Obj, on: bool)
+    @objc("clearColor") fn no_color(cls: Obj) -> Obj
     @objc("setHasShadow:") fn set_has_shadow(w: Obj, on: bool)
     @objc("setHidesOnDeactivate:") fn set_hides(w: Obj, on: bool)
     @objc("contentView") fn content(w: Obj) -> Obj
@@ -126,6 +136,12 @@ pub extern service Desk {
     @objc("tag") fn tag(l: Obj) -> i64
     @objc("setKeyEquivalentModifierMask:") fn set_line_flags(l: Obj, flags: u64)
     @objc("addItem:") fn add_line(m: Obj, l: Obj)
+    @objc("setState:") fn set_checked(l: Obj, on: i64)
+    @objc_class("SMAppService") fn login_class() -> Obj
+    @objc("mainAppService") fn login_item(cls: Obj) -> Obj
+    @objc("status") fn login_status(o: Obj) -> i64
+    @objc("registerAndReturnError:") fn open_at_login(o: Obj, error: u64) -> bool
+    @objc("unregisterAndReturnError:") fn stay_closed(o: Obj, error: u64) -> bool
     @objc("setMenu:") fn set_menu(item: Obj, m: Obj)
 
     // Clipboard and files
@@ -134,6 +150,10 @@ pub extern service Desk {
     @objc("clearContents") fn clear_board(b: Obj) -> i64
     @objc("setData:forType:") fn put_data(b: Obj, data: Obj, kind: Obj) -> bool
     @objc("setString:forType:") fn put_text(b: Obj, text: Obj, kind: Obj) -> bool
+    @objc_class("NSData") fn data_class() -> Obj
+    @objc("dataWithContentsOfFile:") fn read_data(cls: Obj, path: Obj) -> Option<Obj>
+    fn image_reader(data: Obj, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateWithData"
+    fn read_image(r: Obj, i: u64, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateImageAtIndex"
     @objc_class("NSUserDefaults") fn defaults_class() -> Obj
     @objc("initWithSuiteName:") fn defaults_of(d: Obj, name: Obj) -> Option<Obj>
     @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
@@ -159,11 +179,39 @@ pub const OWN_EVENT: u64 = 15
 priv const OWN_SUBTYPE: i16 = 77
 
 @derive(Copy, Eq, Show)
-pub enum Command { Capture, Words, Quit, Cancel }
+pub enum Command {
+    /// Freezes the screen to select a portion of it.
+    Portion
+    /// Freezes the screen with all of it selected.
+    Everything
+    /// Like `Portion`, but copies at once.
+    Quick
+    Words
+    Past
+    EmptyPast
+    OpenAtLogin
+    Quit
+    /// Escape, while something is open.
+    Cancel
+}
 
-pub const COMMANDS: [Command; 4] = [.Capture, .Words, .Quit, .Cancel]
+pub const COMMANDS: [Command; 9] = [.Portion, .Everything, .Quick, .Words, .Past, .EmptyPast, .OpenAtLogin, .Quit, .Cancel]
 
-pub fn Command.number(c: Command) -> i64 { match c { .Capture => 1, .Words => 2, .Quit => 3, .Cancel => 4 } }
+pub fn Command.number(c: Command) -> i64 {
+    match c {
+        .Portion => 1, .Words => 2, .Quit => 3, .Cancel => 4, .Everything => 5
+        .Quick => 6, .Past => 7, .EmptyPast => 8, .OpenAtLogin => 9
+    }
+}
+
+/// Its letter with Option and Shift, and the code of that key.
+pub fn Command.shortcut(c: Command) -> Option<(str, u32)> {
+    match c {
+        .Portion => .Some(("x", 7)), .Everything => .Some(("f", 3)), .Quick => .Some(("s", 1))
+        .Words => .Some(("t", 17)), .Past => .Some(("h", 4))
+        .EmptyPast | .OpenAtLogin | .Quit | .Cancel => .None
+    }
+}
 
 pub fn Command.from_number(n: i64) -> Option<Command> {
     for c in COMMANDS { if c.number() == n { return .Some(c) } }
@@ -243,8 +291,8 @@ pub fn text_of(s: Obj) -> str needs { Desk } {
     }
 }
 
-pub fn copy_picture(picture: Obj) -> bool needs { Mac, Desk } {
-    let .Some(data) = png(picture) else { return false }
+/// Puts a PNG file on the clipboard as a picture.
+pub fn copy_png(data: Obj) -> bool needs { Mac, Desk } {
     let board = Desk.board(Desk.board_class())
     let _ = Desk.clear_board(board)
     Desk.put_data(board, data, ns("public.png"))
@@ -265,15 +313,65 @@ priv fn folder() -> str needs { Mac, Desk } {
     text_of(Desk.full_path(ns("~/Desktop")))
 }
 
-/// Saves a picture under a name with the date and the time. Gives its path, or `None` when it can't be written.
-pub fn save_picture(picture: Obj) -> Option<str> needs { Mac, Desk } {
-    let .Some(data) = png(picture) else { return .None }
+/// A name for a picture that is taken now. With milliseconds, two never get the same.
+pub fn name_now() -> str needs { Mac, Desk } {
     let format = Desk.make(Desk.date_format_class())
     defer Desk.release(format)
-    // With milliseconds, two pictures never get the same name.
     Desk.set_date_format(format, ns("yyyy-MM-dd HH.mm.ss.SSS"))
-    let path = "${folder()}/Shotato ${text_of(Desk.date_text(format, Desk.now(Desk.date_class())))}.png"
-    if Mac.write_data(data, ns(path), true) { .Some(path) } else { .None }
+    text_of(Desk.date_text(format, Desk.now(Desk.date_class())))
+}
+
+/// Saves a PNG file where macOS puts its own screenshots.
+pub fn save_png(data: Obj, name: str) -> bool needs { Mac, Desk } { Mac.write_data(data, ns("${folder()}/Shotato $name.png"), true) }
+
+/// Keeps a picture in the history, with a small one to show it, and forgets the oldest.
+pub fn keep(picture: Obj, data: Obj, name: str) -> bool needs { Mac, Desk, std.Unsafe, std.sys.Env, std.sys.Fs } {
+    if !make_past() || !Mac.write_data(data, ns(past_file(name)), true) { return false }
+    let size = Size { w: Mac.picture_width(picture).to_f64(), h: Mac.picture_height(picture).to_f64() }
+    let area = fit(size, Rect { x: 0.0, y: 0.0, w: SMALL, h: SMALL })
+    let whole = Rect { x: 0.0, y: 0.0, w: std.num.max(area.w.round(), 1.0), h: std.num.max(area.h.round(), 1.0) }
+    let .Some(c) = Canvas.open(whole, 1.0, .None) else { return false }
+    defer c.close()
+    c.image(picture, whole)
+    let .Some(small) = c.picture() else { return false }
+    defer Mac.release_cf(small)
+    let .Some(small_data) = png(small) else { return false }
+    forget_old(KEPT)
+    Mac.write_data(small_data, ns(small_file(name)), true)
+}
+
+/// A file that was kept, or `None` when it isn't there any more.
+pub fn read_file(path: str) -> Option<Obj> needs { Mac, Desk } { Desk.read_data(Desk.data_class(), ns(path)) }
+
+/// The picture in a file. Whoever asks releases it.
+pub fn read_picture(path: str) -> Option<Obj> needs { Mac, Desk } {
+    let .Some(data) = read_file(path) else { return .None }
+    let .Some(reader) = Desk.image_reader(data, .None) else { return .None }
+    defer Mac.release_cf(reader)
+    Desk.read_image(reader, 0, .None)
+}
+
+pub struct Question { pub title: str, pub details: str, pub yes: str, pub no: str }
+
+/// Asks before something that can't be undone.
+pub fn confirm(q: Question) -> bool needs { Mac, Desk } {
+    let alert = Desk.make(Desk.alert_class())
+    defer Desk.release(alert)
+    Desk.ask(alert, ns(q.title))
+    Desk.explain(alert, ns(q.details))
+    let _ = Desk.add_answer_button(alert, ns(q.yes))
+    let _ = Desk.add_answer_button(alert, ns(q.no))
+    Desk.activate(app(), true)
+    // 1000 is the first button.
+    Desk.answer_of(alert) == 1000
+}
+
+pub fn opens_at_login() -> bool needs { Desk } { Desk.login_status(Desk.login_item(Desk.login_class())) == 1 }
+
+/// Changes whether macOS opens Shotato at login, and says whether it could.
+pub fn toggle_login() -> bool needs { Desk } {
+    let item = Desk.login_item(Desk.login_class())
+    if opens_at_login() { Desk.stay_closed(item, 0) } else { Desk.open_at_login(item, 0) }
 }
 
 /// The text in a picture, a line for each that macOS finds. All of it happens on this Mac.

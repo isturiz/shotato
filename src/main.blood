@@ -1,47 +1,39 @@
 /// The app in the menu bar, and its loop.
 namespace shotato
 
-/// The keys with the letters X and T on any keyboard.
-priv const KEY_X: u32 = 7
-priv const KEY_T: u32 = 17
 /// Option and Shift, as AppKit counts them.
 priv const OPTION_SHIFT: u64 = 0x80000 | 0x20000
 
 pub bundle Everything = { Capturing, Desk }
+priv bundle Running = { Everything, std.Unsafe, std.sys.Env, std.sys.Fs }
 
-pub fn main() {
+/// All that the app remembers. At most one of the two is open.
+priv struct State {
+    window_class: Obj
+    spanish: bool
+    /// The line of the menu that says whether Shotato opens at login.
+    login: Obj
+    capture: Option<Overlay> = .None
+    past: Option<Gallery> = .None
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs } {
     provide { std.Unsafe } { provide { Mac, Screens, Desk, objc.BlockSys, objc.DarwinBlockRuntime } {
         let pool = Mac.pool_push()
-        let cls = make_window_class()
         // An app without a Dock icon.
         let _ = Desk.set_policy(app(), 1)
         Desk.finish_launching(app())
         let spanish = in_spanish()
-        add_menu(spanish)
-        if !hear_shortcuts() || !add_shortcut(KEY_X, .Capture) || !add_shortcut(KEY_T, .Words) { Desk.beep() }
+        let login = add_menu(spanish)
+        let all = hear_shortcuts()
+        for c in COMMANDS { if c.shortcut() is .Some(s) { all = add_shortcut(s.1, c) && all } }
+        // Another app may have one of them.
+        if !all { Desk.beep() }
         if Screens.may_capture() { warm_up() } else { let _ = Screens.ask_to_capture() }
+        let state = State { window_class: make_window_class(), spanish, login }
         Mac.pool_pop(pool)
-        let open: Option<Overlay> = .None
-        while true { if !turn(cls, mut open) { return } }
+        while true { if !turn(mut state) { return } }
     } }
-}
-
-/// Waits for an event and handles it. Says `false` when the app has to end.
-priv fn turn(cls: Obj, mut open: Option<Overlay>) -> bool needs { Everything, std.Unsafe } {
-    let pool = Mac.pool_push()
-    defer Mac.pool_pop(pool)
-    let .Some(event) = Desk.next_event(app(), std.u64.MAX, Desk.never(Desk.date_class()), ns("kCFRunLoopDefaultMode"), true) else { return true }
-    if command_in(event) is .Some(command) {
-        match command {
-            .Quit => return false
-            .Capture => { if open.is_none() { open = freeze(cls, .Picture) } }
-            .Cancel => cancel(mut open)
-            .Words => { if open.is_none() { open = freeze(cls, .Words) } }
-        }
-        return true
-    }
-    if !hear(mut open, event) { Desk.send(app(), event) }
-    true
 }
 
 /// Takes a picture that nobody sees. The first one makes macOS ask whether Shotato may see the screen by itself, and it should do that before a capture covers the question. It also makes the next one faster.
@@ -50,63 +42,160 @@ priv fn warm_up() needs { Everything, std.Unsafe } {
     if photograph(display) is .Some(p) { Mac.release_cf(p) }
 }
 
-priv fn cancel(mut open: Option<Overlay>) needs { Everything, std.Unsafe } {
-    let .Some(o) = std.mem.replace(mut open, .None) else { return }
-    if o.cancel() == .Close { o.close(); return }
-    o.redraw()
-    open = .Some(move o)
-}
-
-/// Gives an event to the overlay, if there is one. Says `false` when macOS has to have it.
-priv fn hear(mut open: Option<Overlay>, event: Obj) -> bool needs { Everything, std.Unsafe } {
-    let .Some(o) = std.mem.replace(mut open, .None) else { return false }
-    let .Some(action) = o.hear(event) else {
-        open = .Some(move o)
-        return false
+/// Waits for an event and handles it. Says `false` when the app has to end.
+priv fn turn(mut s: State) -> bool needs { Running } {
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let .Some(event) = Desk.next_event(app(), std.u64.MAX, Desk.never(Desk.date_class()), ns("kCFRunLoopDefaultMode"), true) else { return true }
+    if command_in(event) is .Some(command) {
+        if command == .Quit { return false }
+        s.obey(command)
+        return true
     }
-    let done = match action {
-        .Redraw | .Write { .. } => { o.redraw(); false }
-        .Close => true
-        .Copy => use_picture(o) { p => copy_picture(p) }
-        .Save => use_picture(o) { p => save_picture(p).is_some() }
-        .Read => use_picture(o) { p =>
-            let text = read_text(p)
-            !text.is_empty() && copy_text(text)
-        }
-    }
-    if done { o.close() } else { open = .Some(move o) }
+    if !s.hear_capture(event) && !s.hear_past(event) { Desk.send(app(), event) }
     true
 }
 
-/// Hands the finished picture to `use_it`, and beeps when that fails. The capture stays open then.
-priv fn use_picture(o: Overlay, use_it: (Obj) -> bool) -> bool needs { Everything, std.Unsafe } {
-    let ok = if o.finish() is .Some(p) {
-        defer Mac.release_cf(p)
-        use_it(p)
-    } else { false }
+priv fn State.obey(mut s: State, command: Command) needs { Running } {
+    if command == .Cancel { s.cancel(); return }
+    // The shortcut that opens the history closes it too. The rest wait until what is open ends.
+    if s.capture.is_some() { return }
+    if s.past.is_some() {
+        s.close_past()
+        if command == .Past { return }
+    }
+    match command {
+        .Portion => s.begin(.Picture, false)
+        .Everything => s.begin(.Picture, true)
+        .Quick => s.begin(.Quick, false)
+        .Words => s.begin(.Words, false)
+        .Past => s.open_past()
+        .EmptyPast => s.empty_past()
+        .OpenAtLogin => {
+            if !toggle_login() { Desk.beep() }
+            Desk.set_checked(s.login, if opens_at_login() { 1 } else { 0 })
+        }
+        .Quit | .Cancel => {}
+    }
+}
+
+/// Freezes the display with the pointer.
+priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running } {
+    if !Screens.may_capture() {
+        let _ = Screens.ask_to_capture()
+        return
+    }
+    let .Some((display, pointer)) = pointed_display() else { return }
+    let windows = windows_on(display)
+    let .Some(photo) = photograph(display) else {
+        Desk.beep()
+        return
+    }
+    let session = Session.start(display.area.size(), move windows, pointer, purpose)
+    if all { let _ = session.take_all() }
+    let o = Overlay.open(s.window_class, display, photo, move session)
+    o.show()
+    s.capture = .Some(move o)
+}
+
+/// Escape: ends the text that is being typed, or else what is open.
+priv fn State.cancel(mut s: State) needs { Running } {
+    s.close_past()
+    let .Some(o) = std.mem.replace(mut s.capture, .None) else { return }
+    if o.cancel() == .Close { o.close(); return }
+    o.redraw()
+    s.capture = .Some(move o)
+}
+
+/// Gives an event to the capture, if there is one. Says `false` when it isn't for it.
+priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
+    let .Some(o) = std.mem.replace(mut s.capture, .None) else { return false }
+    let .Some(action) = o.hear(event) else {
+        s.capture = .Some(move o)
+        return false
+    }
+    match action {
+        .Redraw | .Write { .. } => { o.redraw(); s.capture = .Some(move o) }
+        .Close => o.close()
+        .Copy | .Save | .Read => {
+            if deliver(mut o, action) { return true }
+            // Nothing is lost when it fails: the capture stays.
+            Desk.beep()
+            o.redraw()
+            s.capture = .Some(move o)
+        }
+    }
+    true
+}
+
+/// Does what the user wants with the finished picture, and closes the capture. Says `false`, and leaves it open, when that fails.
+priv fn deliver(mut o: Overlay, action: Action) -> bool needs { Running } {
+    let .Some(picture) = o.finish() else { return false }
+    defer Mac.release_cf(picture)
+    if action == .Read {
+        let text = read_text(picture)
+        if text.is_empty() || !copy_text(text) { return false }
+        o.close()
+        return true
+    }
+    let .Some(data) = png(picture) else { return false }
+    let name = name_now()
+    if !(if action == .Save { save_png(data, name) } else { copy_png(data) }) { return false }
+    o.close()
+    if !keep(picture, data, name) { Desk.beep() }
+    true
+}
+
+priv fn State.open_past(mut s: State) needs { Running } {
+    let .Some((display, _)) = pointed_display() else { return }
+    let g = Gallery.open(s.window_class, display, past(), s.spanish)
+    g.show()
+    s.past = .Some(move g)
+}
+
+priv fn State.close_past(mut s: State) needs { Running } { if std.mem.replace(mut s.past, .None) is .Some(g) { g.close() } }
+
+/// Gives an event to the history, if it's open. Says `false` when it isn't for it.
+priv fn State.hear_past(mut s: State, event: Obj) -> bool needs { Running } {
+    let .Some(g) = std.mem.replace(mut s.past, .None) else { return false }
+    let .Some(wish) = g.hear(event) else {
+        s.past = .Some(move g)
+        return false
+    }
+    let done = match (wish, g.chosen()) {
+        (.Close, _) => true
+        (.Redraw, _) | (_, .None) => false
+        (.Copy, .Some(name)) => use_past(name) { data => copy_png(data) }
+        (.Save, .Some(name)) => use_past(name) { data => save_png(data, name) }
+        (.Forget, .Some(name)) => {
+            forget(name)
+            g.drop_chosen()
+            false
+        }
+    }
+    if done { g.close(); return true }
+    g.redraw()
+    s.past = .Some(move g)
+    true
+}
+
+priv fn use_past(name: str, use_it: (Obj) -> bool) -> bool needs { Running } {
+    let ok = if read_file(past_file(name)) is .Some(data) { use_it(data) } else { false }
     if !ok { Desk.beep() }
     ok
 }
 
-/// Freezes the display with the pointer.
-priv fn freeze(cls: Obj, purpose: Purpose) -> Option<Overlay> needs { Everything, std.Unsafe } {
-    if !Screens.may_capture() {
-        let _ = Screens.ask_to_capture()
-        return .None
+priv fn State.empty_past(s: State) needs { Running } {
+    let question = if s.spanish {
+        Question { title: "¿Vaciar el historial?", details: "Se borrarán las capturas del historial. Las que guardaste como archivo se quedan.", yes: "Vaciar", no: "Cancelar" }
+    } else {
+        Question { title: "Empty the history?", details: "The captures in the history will be deleted. Those that you saved as files stay.", yes: "Empty", no: "Cancel" }
     }
-    let .Some((display, pointer)) = pointed_display() else { return .None }
-    let windows = windows_on(display)
-    let .Some(photo) = photograph(display) else {
-        Desk.beep()
-        return .None
-    }
-    let o = Overlay.open(cls, display, photo, Session.start(Size { w: display.area.w, h: display.area.h }, move windows, pointer, purpose))
-    o.show()
-    .Some(move o)
+    if confirm(question) { forget_old(0) }
 }
 
-/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs.
-priv fn add_menu(spanish: bool) needs { Mac, Desk, std.Unsafe } {
+/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs. Gives the line about opening at login.
+priv fn add_menu(spanish: bool) -> Obj needs { Mac, Desk, std.Unsafe } {
     let item = Desk.retain(Desk.new_item(Desk.system_bar(Desk.bar_class()), -2.0))
     if Desk.item_button(item) is .Some(button) {
         Desk.set_tip(button, ns("Shotato"))
@@ -118,19 +207,41 @@ priv fn add_menu(spanish: bool) needs { Mac, Desk, std.Unsafe } {
     Desk.finish_class(cls)
     let target = Desk.make(cls)
     let menu = Desk.make(Desk.menu_class())
-    let add = [
-        (if spanish { "Capturar" } else { "Capture" }, "x", Command.Capture)
-        (if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }, "t", Command.Words)
-        (if spanish { "Salir de Shotato" } else { "Quit Shotato" }, "", Command.Quit)
-    ]
-    for (title, key, command) in add {
-        if command == .Quit { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
-        let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(title), chosen, ns(key))
+    let login = menu
+    for c in COMMANDS {
+        if c == .Cancel { continue }
+        if c == .Past || c == .OpenAtLogin { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
+        let key = match c.shortcut() {
+            .Some(s) => s.0.clone()
+            .None => ""
+        }
+        let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(c.title(spanish)), chosen, ns(key))
         Desk.set_target(line, target)
-        Desk.set_tag(line, command.number())
+        Desk.set_tag(line, c.number())
         Desk.set_line_flags(line, OPTION_SHIFT)
         Desk.add_line(menu, line)
+        if c == .OpenAtLogin {
+            Desk.set_checked(line, if opens_at_login() { 1 } else { 0 })
+            login = line
+        }
+        // The menu keeps its lines.
         Desk.release(line)
     }
     Desk.set_menu(item, menu)
+    login
+}
+
+/// What the menu says.
+pub fn Command.title(c: Command, spanish: bool) -> str {
+    match c {
+        .Portion => if spanish { "Capturar una porción" } else { "Capture Portion" }
+        .Everything => if spanish { "Capturar toda la pantalla" } else { "Capture Full Screen" }
+        .Quick => if spanish { "Captura rápida" } else { "Quick Capture" }
+        .Words => if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }
+        .Past => if spanish { "Historial" } else { "History" }
+        .EmptyPast => if spanish { "Vaciar historial…" } else { "Empty History…" }
+        .OpenAtLogin => if spanish { "Abrir al iniciar sesión" } else { "Open at Login" }
+        .Quit => if spanish { "Salir de Shotato" } else { "Quit Shotato" }
+        .Cancel => ""
+    }
 }

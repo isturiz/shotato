@@ -1,0 +1,163 @@
+/// The history on the screen: a row of the last pictures over whatever is there.
+namespace shotato
+
+pub struct Gallery {
+    priv display: Display
+    pub window: Obj
+    pub root: Obj
+    priv dark: Obj
+    priv row: Obj
+    priv names: Vec<str>
+    /// The small pictures, read when they come in sight. `None` inside for a file that can't be read.
+    priv small: Map<str, Option<Obj>>
+    priv strip: Strip
+    priv scrolled: f64
+    priv spanish: bool
+    priv escape: Option<u64>
+}
+
+@derive(Copy, Eq, Show)
+pub enum Wish { Redraw, Copy, Save, Forget, Close }
+
+priv const SCROLLED: u64 = 22
+/// How far to scroll for the next picture.
+priv const NOTCH: f64 = 40.0
+
+pub fn Gallery.open(cls: Obj, display: Display, move names: Vec<str>, spanish: bool) -> Gallery needs { Mac, Screens, Desk, std.Unsafe, std.sys.Env } {
+    let window = cover(cls, display)
+    Desk.set_opaque(window, false)
+    Desk.set_fill(window, Desk.no_color(Mac.color_class()))
+    let view = Desk.content(window)
+    Desk.use_layers(view, true)
+    let root = Desk.layer(view)
+    let dark = new_layer(root, display.scale)
+    let black = Mac.srgb(0.0, 0.0, 0.0, 0.35)
+    defer Mac.release_cf(black)
+    Desk.set_fill(dark, black)
+    Desk.set_frame(dark, Rect { x: 0.0, y: 0.0, w: display.area.w, h: display.area.h })
+    let row = new_layer(root, display.scale)
+    let strip = Strip.on(display.area.size(), names.len())
+    let g = Gallery { display, window, root, dark, row, names, small: Map.new<str, Option<Obj>>(), strip, scrolled: 0.0, spanish, escape: .None }
+    g.redraw()
+    g
+}
+
+pub fn Gallery.show(mut g: Gallery) needs { Desk } {
+    g.escape = take_escape()
+    Desk.show(g.window, .None)
+}
+
+pub fn Gallery.close(mut g: Gallery) needs { Mac, Desk } {
+    free_escape(g.escape)
+    Desk.hide(g.window, .None)
+    Desk.release(g.window)
+    for picture in g.small.values_view() { if picture is .Some(p) { Mac.release_cf(p) } }
+    g.small = Map.new<str, Option<Obj>>()
+}
+
+/// The name of the chosen picture.
+pub fn Gallery.chosen(g: Gallery) -> Option<str> {
+    if g.strip.chosen < g.names.len() { .Some(g.names[g.strip.chosen].clone()) } else { .None }
+}
+
+/// Takes the chosen one out of the row.
+pub fn Gallery.drop_chosen(mut g: Gallery) {
+    let gone = g.strip.chosen
+    g.names = [g.names[i].clone() for i in 0..g.names.len() if i != gone]
+    g.strip.shorten()
+}
+
+pub fn Gallery.redraw(mut g: Gallery) needs { Mac, Desk, std.Unsafe, std.sys.Env } {
+    let screen = g.display.area.size()
+    for i in g.strip.first..std.num.min(g.strip.first + g.strip.fits, g.names.len()) {
+        if !g.small.contains(g.names[i]) { g.small.insert(g.names[i].clone(), read_picture(small_file(g.names[i]))) }
+    }
+    let area = g.strip.area(screen)
+    let .Some(c) = Canvas.open(area, g.display.scale, .None) else { return }
+    defer c.close()
+    g.draw(c, area, screen)
+    let .Some(picture) = c.picture() else { return }
+    defer Mac.release_cf(picture)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    Desk.set_frame(g.row, Rect { y: screen.h - area.bottom(), ..area })
+    Desk.set_contents(g.row, .Some(picture))
+    Desk.commit(Desk.transaction())
+}
+
+priv fn Gallery.draw(g: Gallery, c: Canvas, area: Rect, screen: Size) needs { Mac, std.Unsafe } {
+    c.panel(area)
+    let quiet = Color { r: 0.72, g: 0.72, b: 0.74 }
+    if g.names.is_empty() {
+        c.centered(if g.spanish { "Aquí aparecerán las capturas que copies o guardes" } else { "The captures that you copy or save will be here" }, area, ink(13.0, 0.0, quiet))
+        return
+    }
+    for i in g.strip.first..g.strip.first + g.strip.fits {
+        let .Some(tile) = g.strip.place(screen, i) else { continue }
+        let is_chosen = i == g.strip.chosen
+        c.fill(tile, 8.0, WHITE, if is_chosen { 0.16 } else { 0.05 })
+        if is_chosen { c.outline(tile.grow(-1.0), 7.0, 2.0, PAINTS[0], 1.0) }
+        let inside = Rect { x: tile.x + 8.0, y: tile.y + 8.0, w: tile.w - 16.0, h: tile.h - 36.0 }
+        if g.small.get_view(g.names[i]) is .Some(kept) && kept is .Some(picture) {
+            c.image(picture, fit(Size { w: Mac.picture_width(picture).to_f64() / 2.0, h: Mac.picture_height(picture).to_f64() / 2.0 }, inside))
+        }
+        c.centered(when_of(g.names[i]), Rect { x: tile.x, y: tile.bottom() - 25.0, w: tile.w, h: 20.0 }, digits_ink(11.0, 0.0, if is_chosen { WHITE } else { quiet }))
+    }
+    let keys = if g.spanish { "↩ copiar     ⌘S guardar     ⌫ borrar     esc cerrar" } else { "↩ copy     ⌘S save     ⌫ delete     esc close" }
+    let place = "${g.strip.chosen + 1} / ${g.names.len()}"
+    c.centered("$place     $keys", Rect { x: area.x, y: area.bottom() - 32.0, w: area.w, h: 22.0 }, digits_ink(11.0, 0.0, quiet))
+}
+
+/// Hears an event, and says what the user wants. `None` leaves it to macOS.
+pub fn Gallery.hear(mut g: Gallery, event: Obj) -> Option<Wish> needs { Desk } {
+    let kind = Desk.kind(event)
+    if kind == KEY_DOWN { return g.hear_key(event) }
+    if Desk.window_of(event) != .Some(g.window) { return .None }
+    let screen = g.display.area.size()
+    let at = Desk.place(event)
+    let p = Point { x: at.x, y: screen.h - at.y }
+    if kind == LEFT_DOWN {
+        if g.strip.at(screen, p) is .Some(i) {
+            g.strip.chosen = i
+            return .Some(.Copy)
+        }
+        return .Some(if g.strip.area(screen).contains(p) { .Redraw } else { .Close })
+    }
+    if kind == MOVED {
+        let below = g.strip.at(screen, p)
+        if below is .Some(i) && i != g.strip.chosen {
+            g.strip.chosen = i
+            return .Some(.Redraw)
+        }
+        return .None
+    }
+    if kind == SCROLLED {
+        // Wheels turn only up and down.
+        let x = Desk.scrolled_x(event)
+        let y = Desk.scrolled_y(event)
+        g.scrolled += if x.abs() > y.abs() { x } else { y }
+        let steps = (g.scrolled / NOTCH).trunc()
+        if steps == 0.0 { return .None }
+        g.scrolled -= steps * NOTCH
+        g.strip.step(-steps.to_i64())
+        return .Some(.Redraw)
+    }
+    .None
+}
+
+priv fn Gallery.hear_key(mut g: Gallery, event: Obj) -> Option<Wish> needs { Desk } {
+    let code = Desk.key_code(event)
+    let command = (Desk.flags(event) & COMMAND) != 0
+    let key = match Desk.key_text(event) {
+        .Some(t) => text_of(t).lower()
+        .None => ""
+    }
+    if code == ESCAPE || (command && key == "w") { return .Some(.Close) }
+    if g.names.is_empty() { return .Some(.Redraw) }
+    if code == RETURN || code == ENTER || (command && key == "c") { return .Some(.Copy) }
+    if command && key == "s" { return .Some(.Save) }
+    if code == DELETE || code == FORWARD_DELETE { return .Some(.Forget) }
+    if code == LEFT { g.strip.step(-1) }
+    if code == RIGHT { g.strip.step(1) }
+    .Some(.Redraw)
+}

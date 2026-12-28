@@ -8,14 +8,25 @@ Objective-C or Swift in here.
 > [!WARNING]
 > Early development. Blood itself is pre-alpha.
 
-Press `⌥⇧X`. The screen freezes, so menus stay open. Drag to select an area, or click to take the window
-below the pointer. Then draw on it, and press `Return` to copy it.
+It lives in the menu bar, and these work from any app:
+
+| Shortcut | |
+|---|---|
+| `⌥⇧X` | captures a portion: drag to select it, or click to take the window below the pointer |
+| `⌥⇧F` | captures the whole screen |
+| `⌥⇧S` | captures a portion and copies it at once |
+| `⌥⇧T` | copies the text in a portion of the screen |
+| `⌥⇧H` | shows the history |
+
+The screen freezes, so menus stay open. Draw on the capture, then press `Return` to copy it. `Esc` cancels
+at any time, and so does a right click.
 
 | Key | Tool | |
 |---|---|---|
-| `V` | Move | moves the selection; its corners and sides always resize it |
-| `A` | Arrow | `Shift` keeps it on whole angles |
-| `R` | Box | `Shift` makes it square |
+| `V` | Move | moves a mark, or the selection; `⌫` removes the mark and a color paints it |
+| `A` `L` | Arrow, line | `Shift` keeps them on whole angles |
+| `R` `O` | Box, oval | `Shift` makes them square or round |
+| `P` `M` | Pen, marker | `Shift` makes them straight |
 | `T` | Text | `Return` ends it, `Shift Return` starts a new line |
 | `N` | Number | counts by itself |
 | `B` | Hide | covers with one color, so nothing below it is left in the picture |
@@ -23,16 +34,25 @@ below the pointer. Then draw on it, and press `Return` to copy it.
 | Key | |
 |---|---|
 | `F` | selects the whole screen |
+| arrow keys | move the mark or the selection, faster with `Shift` |
 | `Return`, `⌘C` | copies the picture |
 | `⌘S` | saves it as a PNG where macOS puts its screenshots |
 | `⌘T` | copies the text in it |
 | `⌘Z`, `⇧⌘Z` | undoes and redoes |
-| `Esc`, right click | closes, and keeps nothing |
-
-`⌥⇧T` copies text from the screen: select it, and it's on the clipboard. macOS reads it on your Mac, and
-Shotato never uses the network.
 
 It captures the display with the pointer. A window is taken as it's seen, with what covers it.
+
+## History
+
+![The history: a row of the last captures](docs/history.png)
+
+The last 50 captures that you copied or saved are kept. Go through them with the arrow keys or the mouse;
+`Return` or a click copies one again, `⌘S` saves it and `⌫` deletes it.
+
+They are files in `~/Library/Application Support/Shotato/History`, a folder that only you can open. What
+was hidden in a capture is hidden there too. **Empty History** in the menu deletes them all.
+
+Shotato never uses the network, and macOS reads text on your Mac.
 
 ## Build
 

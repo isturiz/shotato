@@ -1,4 +1,4 @@
-/// Goes through a capture with events like those of macOS, in a window that is never shown, and checks what comes out: `blood run shotato.rehearsal.main`. It needs a screen, but no permission, and touches neither the clipboard nor your files.
+/// Goes through a capture and the history with events like those of macOS, in windows that are never shown, and checks what comes out: `blood run shotato.rehearsal.main`. It needs a screen, but no permission, and touches neither the clipboard nor your files.
 ///
 /// With `--camera` it also takes a picture of the display and says how long that took. The picture isn't kept.
 namespace shotato.rehearsal
@@ -58,18 +58,29 @@ fn key(mut o: shotato.Overlay, text: str, code: u16 = 0, flags: u64 = 0) -> Opti
     a
 }
 
+fn in_a_folder() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    try {
+        let folder = std.r#test.TempDir.with_prefix("shotato")?
+        defer folder.close_quiet()
+        history(folder.path())?
+    } catch {
+        std.sys.IoError { path, .. } => expect(false, "files can be written in $path")
+        std.Malformed { .. } => expect(false, "the folder has a name")
+    }
+}
+
 fn expect(ok: bool, what: str) -> u64 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln(if ok { "ok    $what" } else { "WRONG $what" })
     if ok { 0 } else { 1 }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args = std.os.args()
     let wrong = provide { std.Unsafe } { provide { shotato.Mac, shotato.Screens, shotato.Desk, Stage, objc.BlockSys, objc.DarwinBlockRuntime } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()
-        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() }
+        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + in_a_folder() }
     } }
     if wrong == 0 { 0 } else { 1 }
 }
@@ -119,6 +130,61 @@ fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let h = shotato.Mac.picture_height(photo)
     std.sys.Stdio.eprintln("${windows.len()} windows in ${(listed - start) / 1000} us, picture of $w x $h in ${(end - listed) / 1000} us")
     expect(w == (display.area.w * display.scale).round().to_u64() && h == (display.area.h * display.scale).round().to_u64(), "the picture has every pixel")
+}
+
+fn press(mut g: shotato.Gallery, code: u16) -> Option<shotato.Wish> needs { Rehearsing } {
+    let none = shotato.ns("")
+    let .Some(e) = Stage.key(shotato.Screens.event_class(), 10, at(0.0, 0.0), 0, 0.0, Stage.number(g.window), .None, none, none, false, code) else { return .None }
+    g.hear(e)
+}
+
+/// Keeps some pictures in a folder of its own, and goes through the history with them.
+fn history(home: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let env = std.sys.EnvMap.from([("HOME", home.clone())])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let wrong: u64 = 0
+        let sizes: [shotato.Size; 4] = [shotato.Size { w: 1200.0, h: 500.0 }, shotato.Size { w: 300.0, h: 900.0 }, shotato.Size { w: 40.0, h: 30.0 }, shotato.Size { w: 1512.0, h: 982.0 }]
+        for i in 0..sizes.len() {
+            let area = shotato.Rect { x: 0.0, y: 0.0, w: sizes[i].w, h: sizes[i].h }
+            let .Some(c) = shotato.Canvas.open(area, 2.0, .None) else { return 1 }
+            defer c.close()
+            c.fill(area, 0.0, shotato.PAINTS[i], 1.0)
+            c.centered("${i + 1}", area, shotato.ink(area.h / 2.0, 0.4, shotato.WHITE))
+            let .Some(picture) = c.picture() else { return 1 }
+            defer shotato.Mac.release_cf(picture)
+            let .Some(data) = shotato.png(picture) else { return 1 }
+            if !shotato.keep(picture, data, "2026-12-28 09.3$i.00.000") { wrong += expect(false, "a picture is kept") }
+        }
+        wrong += expect(shotato.past().len() == 4, "copied pictures are kept")
+        let folder = "$home/Library/Application Support/Shotato/History"
+        wrong += expect((std.sys.Fs.stat(folder)?.mode & 511) == 448, "only the user may open their folder")
+
+        let all = shotato.Screens.screens(shotato.Screens.screen_class())
+        let area = shotato.Rect { x: 0.0, y: 0.0, w: 960.0, h: HEIGHT }
+        let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(all, 0) }
+        let g = shotato.Gallery.open(shotato.make_window_class(), display, shotato.past(), true)
+        wrong += expect(g.chosen() == .Some("2026-12-28 09.33.00.000"), "the newest comes first")
+        wrong += expect(press(mut g, 124) == .Some(.Redraw) && g.chosen() == .Some("2026-12-28 09.32.00.000"), "arrow keys go along the row")
+        wrong += expect(press(mut g, 36) == .Some(.Copy), "Return copies one again")
+        wrong += expect(press(mut g, 51) == .Some(.Forget), "Delete removes one")
+        wrong += expect(press(mut g, 53) == .Some(.Close), "Escape closes the history")
+        g.redraw()
+        if shotato.Canvas.open(area, 2.0, .None) is .Some(c) {
+            defer c.close()
+            c.fill(area, 0.0, shotato.Color { r: 0.35, g: 0.5, b: 0.62 }, 1.0)
+            c.layers(g.root, area)
+            if c.picture() is .Some(p) {
+                defer shotato.Mac.release_cf(p)
+                if shotato.png(p) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/history.png"), true) }
+            }
+        }
+        if g.chosen() is .Some(name) { shotato.forget(name); g.drop_chosen(); g.redraw() }
+        wrong += expect(shotato.past().len() == 3 && std.sys.Fs.list("$folder/small")?.len() == 3, "a picture can be removed")
+        wrong += expect(g.chosen() == .Some("2026-12-28 09.31.00.000"), "and the next one takes its place")
+        g.close()
+        shotato.forget_old(0)
+        wrong + expect(shotato.past().is_empty(), "the history can be emptied")
+    }
 }
 
 /// Pretends that a shortcut was pressed, as Carbon tells it, and waits up to a second for its command, as the main loop does.

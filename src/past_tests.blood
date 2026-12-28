@@ -1,0 +1,77 @@
+namespace shotato
+
+priv const SCREEN: Size = Size { w: 1000.0, h: 700.0 }
+
+test "names come newest first, without what isn't a picture" {
+    let files: Vec<str> = ["2026-12-27 10.00.00.000.png", "2026-12-28 09.30.00.500.png", "small", ".DS_Store", ".png", "2026-12-28 09.30.00.100.png"]
+    assert names_in(files) == ["2026-12-28 09.30.00.500", "2026-12-28 09.30.00.100", "2026-12-27 10.00.00.000"]
+}
+
+test "a picture says when it was taken" {
+    assert when_of("2026-12-28 09.30.00.500") == "2026-12-28 09:30"
+    assert when_of("other") == "other"
+}
+
+test "the row shows what fits, and follows the chosen one" {
+    let s = Strip.on(SCREEN, 10)
+    assert s.fits == 4
+    s.step(-1)
+    assert s.chosen == 0
+    for _ in 0..5 { s.step(1) }
+    assert s.chosen == 5 && s.first == 2
+    s.step(100)
+    assert s.chosen == 9 && s.first == 6
+    s.step(-3)
+    assert s.chosen == 6 && s.first == 6
+}
+
+test "each picture in sight can be clicked, and the row stays on the screen" {
+    for count in [1u64, 3, 10] {
+        let s = Strip.on(SCREEN, count)
+        let area = s.area(SCREEN)
+        assert area.x >= 0.0 && area.right() <= SCREEN.w && area.bottom() <= SCREEN.h
+        for i in 0..s.fits {
+            let .Some(r) = s.place(SCREEN, i) else { assert false; return }
+            assert s.at(SCREEN, r.center()) == .Some(i)
+            assert r.intersect(area) == r
+        }
+        assert s.place(SCREEN, s.fits) is .None
+    }
+}
+
+test "removing the last one chooses the one before, down to none" {
+    let s = Strip.on(SCREEN, 5)
+    s.step(4)
+    s.shorten()
+    assert s.count == 4 && s.chosen == 3 && s.first == 0
+    for _ in 0..4 { s.shorten() }
+    assert s.count == 0
+    s.step(1)
+    s.shorten()
+    assert s.at(SCREEN, s.area(SCREEN).center()) is .None
+}
+
+test "pictures shrink to fit, and small ones stay" {
+    let area = Rect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 }
+    assert fit(Size { w: 400.0, h: 400.0 }, area) == Rect { x: 50.0, y: 0.0, w: 100.0, h: 100.0 }
+    assert fit(Size { w: 20.0, h: 10.0 }, area) == Rect { x: 90.0, y: 45.0, w: 20.0, h: 10.0 }
+}
+
+test "only the newest are kept, and the folder is private" {
+    let env = std.sys.EnvMap.from([("HOME", "/home")])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        assert past().is_empty()
+        assert make_past()
+        assert make_past()
+        for i in 1..6 {
+            std.sys.Fs.write(past_file("2026-12-2$i 10.00.00.000"), [1])?
+            std.sys.Fs.write(small_file("2026-12-2$i 10.00.00.000"), [1])?
+        }
+        forget_old(2)
+        assert past() == ["2026-12-25 10.00.00.000", "2026-12-24 10.00.00.000"]
+        assert std.sys.Fs.list("/home/Library/Application Support/Shotato/History/small")?.len() == 2
+        forget("2026-12-25 10.00.00.000")
+        forget("not there")
+        assert past().len() == 1
+    }
+}

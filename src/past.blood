@@ -1,0 +1,138 @@
+/// The pictures that were copied or saved, kept to use them again. They are files on this Mac, as they left the capture: what was hidden is hidden in them too.
+namespace shotato
+
+/// How many are kept. The oldest go first.
+pub const KEPT: u64 = 50
+
+/// How wide the small pictures are, in pixels.
+pub const SMALL: f64 = 416.0
+
+priv const ENDING: str = ".png"
+
+/// The names of pictures in a folder, the newest first. A name is a date and a time, so their order is that of time.
+pub fn names_in(files: Vec<str>) -> Vec<str> {
+    let names = [f[0..f.len() - ENDING.len()].clone() for f in files if f.ends_with(ENDING) && !f.starts_with(".") && f.len() > ENDING.len()]
+    names.sort()
+    [names[names.len() - 1 - i].clone() for i in 0..names.len()]
+}
+
+/// What to show below a picture: its name without the seconds.
+pub fn when_of(name: str) -> str {
+    if name.len() < 16 { return name.clone() }
+    let minutes = name[0..std.text.floor_char_boundary(name, 16)].clone()
+    minutes.replace(".", ":")
+}
+
+/// The row of pictures, and which of them can be seen.
+@derive(Copy, Eq, Show)
+pub struct Strip { pub count: u64, pub chosen: u64 = 0, pub first: u64 = 0, pub fits: u64 = 1 }
+
+pub const TILE: Size = Size { w: 208.0, h: 156.0 }
+priv const SPACE: f64 = 12.0
+priv const EDGE: f64 = 16.0
+/// Room for the keys below the row.
+priv const FOOT: f64 = 26.0
+
+/// A row of `count` pictures as wide as the screen allows.
+pub fn Strip.on(screen: Size, count: u64) -> Strip {
+    let room = std.num.max((screen.w - 80.0 - EDGE * 2.0 + SPACE) / (TILE.w + SPACE), 1.0).to_u64()
+    Strip { count, fits: std.num.max(std.num.min(room, count), 1) }
+}
+
+/// Where the row goes: in the middle of the screen, near its bottom.
+pub fn Strip.area(s: Strip, screen: Size) -> Rect {
+    // Without pictures there is a sentence, which takes the room of two.
+    let n = if s.count == 0 { 2 } else { s.fits }
+    let w = n.to_f64() * (TILE.w + SPACE) - SPACE + EDGE * 2.0
+    let h = TILE.h + EDGE * 2.0 + FOOT
+    Rect { x: ((screen.w - w) / 2.0).round(), y: screen.h - h - 90.0, w, h }
+}
+
+/// Where the picture with this number goes. `None` when it isn't in the part that is seen.
+pub fn Strip.place(s: Strip, screen: Size, i: u64) -> Option<Rect> {
+    if i < s.first || i >= s.first + s.fits || i >= s.count { return .None }
+    let area = s.area(screen)
+    .Some(Rect { x: area.x + EDGE + (i - s.first).to_f64() * (TILE.w + SPACE), y: area.y + EDGE, w: TILE.w, h: TILE.h })
+}
+
+pub fn Strip.at(s: Strip, screen: Size, p: Point) -> Option<u64> {
+    for i in s.first..s.first + s.fits { if s.place(screen, i) is .Some(r) && r.contains(p) { return .Some(i) } }
+    .None
+}
+
+/// Goes `by` pictures on, or back, and keeps the chosen one in sight.
+pub fn Strip.step(mut s: Strip, by: i64) {
+    if s.count == 0 { return }
+    s.chosen = std.num.clamp(s.chosen.to_i64() + by, 0, s.count.to_i64() - 1).to_u64()
+    s.follow()
+}
+
+/// One picture less.
+pub fn Strip.shorten(mut s: Strip) {
+    if s.count == 0 { return }
+    s.count -= 1
+    s.fits = std.num.max(std.num.min(s.fits, s.count), 1)
+    if s.chosen >= s.count && s.count > 0 { s.chosen = s.count - 1 }
+    s.follow()
+}
+
+priv fn Strip.follow(mut s: Strip) {
+    if s.chosen < s.first { s.first = s.chosen }
+    if s.chosen >= s.first + s.fits { s.first = s.chosen + 1 - s.fits }
+    // No empty places at the end.
+    if s.first + s.fits > s.count { s.first = if s.count > s.fits { s.count - s.fits } else { 0 } }
+}
+
+/// `size` as large as it can be inside of `area`, in the middle. A small one doesn't grow.
+pub fn fit(size: Size, area: Rect) -> Rect {
+    if size.w <= 0.0 || size.h <= 0.0 { return Rect { w: 0.0, h: 0.0, ..area } }
+    let by = std.num.min(std.num.min(area.w / size.w, area.h / size.h), 1.0)
+    let w = size.w * by
+    let h = size.h * by
+    Rect { x: area.x + (area.w - w) / 2.0, y: area.y + (area.h - h) / 2.0, w, h }
+}
+
+// The files
+
+priv fn past_folder() -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var("HOME") {
+        .Some(home) => .Some("$home/Library/Application Support/Shotato/History")
+        .None => .None
+    }
+}
+
+pub fn past_file(name: str) -> str needs { std.sys.Env } { "${past_folder() ?? ""}/$name$ENDING" }
+pub fn small_file(name: str) -> str needs { std.sys.Env } { "${past_folder() ?? ""}/small/$name$ENDING" }
+
+/// Makes the folders, which only the user may open, and says whether they are there.
+pub fn make_past() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = past_folder() else { return false }
+    try {
+        for path in [folder.clone(), "$folder/small"] {
+            if std.sys.Fs.exists(path)? { continue }
+            std.sys.Fs.make_dir_all(std.path.parent(path) ?? "/")?
+            std.sys.Fs.create_dir_mode(path, 448)?
+        }
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// The names of what is kept, the newest first.
+pub fn past() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(folder) = past_folder() else { return [] }
+    // Before the first capture there is no folder.
+    let files = try { std.sys.Fs.list(folder)? } catch { std.sys.IoError { .. } => return [] }
+    names_in([f.name.clone() for f in files])
+}
+
+pub fn forget(name: str) needs { std.sys.Env, std.sys.Fs } {
+    for path in [past_file(name), small_file(name)] {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => continue }
+    }
+}
+
+/// Removes what is beyond `keep`.
+pub fn forget_old(keep: u64) needs { std.sys.Env, std.sys.Fs } {
+    let names = past()
+    for i in keep..names.len() { forget(names[i]) }
+}

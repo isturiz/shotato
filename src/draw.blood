@@ -268,11 +268,20 @@ priv fn Button.symbol(b: Button) -> str {
     }
 }
 
+/// The dark ground of a bar or a panel.
+pub fn Canvas.panel(c: Canvas, area: Rect) needs { Mac } {
+    c.fill(area, 10.0, BAR, 0.96)
+    c.outline(area.grow(-0.5), 9.5, 1.0, WHITE, 0.12)
+}
+
+pub fn Canvas.centered(c: Canvas, text: str, area: Rect, i: Ink) needs { Mac } {
+    let s = i.measure(text)
+    c.text(text, area.center().offset(-s.w / 2.0, -s.h / 2.0), i)
+}
+
 /// Draws the bar with its buttons where `Session.places` says that they are.
 pub fn Canvas.bar(c: Canvas, s: Session) needs { Mac } {
-    let bar = s.bar()
-    c.fill(bar, 10.0, BAR, 0.96)
-    c.outline(bar.grow(-0.5), 9.5, 1.0, WHITE, 0.12)
+    c.panel(s.bar())
     for place in s.places() {
         let middle = place.area.center()
         if place.button is .Paint { index } {
