@@ -110,6 +110,32 @@ pub fn Canvas.polygon(c: Canvas, points: Vec<Point>, color: Color, alpha: f64) n
     Mac.fill_path(c.context)
 }
 
+/// Draws a line through these points, with round ends and without corners.
+pub fn Canvas.stroke(c: Canvas, points: Vec<Point>, width: f64, color: Color, alpha: f64) needs { Mac } {
+    if points.len() < 2 { return }
+    c.paint(color, alpha)
+    Mac.line_width(c.context, width)
+    // 1 is round for both.
+    Mac.round_ends(c.context, 1)
+    Mac.round_corners(c.context, 1)
+    Mac.start_at(c.context, points[0].x, points[0].y)
+    // It bends at each point and passes halfway between them.
+    for i in 1..points.len() - 1 {
+        let p = points[i]
+        let next = points[i + 1]
+        Mac.bend_to(c.context, p.x, p.y, (p.x + next.x) / 2.0, (p.y + next.y) / 2.0)
+    }
+    let last = points[points.len() - 1]
+    Mac.line_to(c.context, last.x, last.y)
+    Mac.line_path(c.context)
+}
+
+pub fn Canvas.oval(c: Canvas, area: Rect, width: f64, color: Color, alpha: f64) needs { Mac } {
+    c.paint(color, alpha)
+    Mac.line_width(c.context, width)
+    Mac.line_oval(c.context, area)
+}
+
 /// Makes a round hole in what is drawn.
 pub fn Canvas.erase_dot(c: Canvas, center: Point, radius: f64) needs { Mac } {
     Mac.keep_state(c.context)
@@ -176,7 +202,24 @@ pub fn Canvas.marks(c: Canvas, marks: Vec<Mark>) needs { Mac, std.Unsafe } {
                 c.lift(3.0)
                 c.polygon(arrow_outline(from, to, LINE), m.color, 1.0)
             }
-            .Text { at, text } => {
+            .Line { from, to } => {
+                c.lift(3.0)
+                c.stroke([from, to], LINE, m.color, 1.0)
+            }
+            .Oval { area } => {
+                c.lift(3.0)
+                c.oval(area, LINE, m.color, 1.0)
+            }
+            .Pen { points } => {
+                c.lift(3.0)
+                c.stroke(points, LINE, m.color, 1.0)
+            }
+            .Marker { points } => {
+                // 1 is kCGBlendModeMultiply, which leaves dark text below as it is.
+                Mac.blend(c.context, 1)
+                c.stroke(points, MARKER, m.color, 0.45)
+            }
+            .Text { at, text, .. } => {
                 c.lift(2.0)
                 c.text(text, at, ink(TEXT_SIZE, 0.3, m.color))
             }
@@ -194,6 +237,13 @@ pub fn Canvas.marks(c: Canvas, marks: Vec<Mark>) needs { Mac, std.Unsafe } {
     }
 }
 
+/// Shows which mark is chosen.
+pub fn Canvas.choice(c: Canvas, mark: Mark) needs { Mac } {
+    let area = mark.shape.bounds().grow(6.0)
+    c.outline(area, 5.0, 3.0, WHITE, 0.9)
+    c.outline(area, 5.0, 1.5, PAINTS[3], 1.0)
+}
+
 priv const BAR: Color = Color { r: 0.11, g: 0.11, b: 0.12 }
 priv const CHOSEN: Color = Color { r: 0.93, g: 0.18, b: 0.22 }
 
@@ -201,7 +251,11 @@ priv fn Button.symbol(b: Button) -> str {
     match b {
         .Use { tool: .Move } => "arrow.up.and.down.and.arrow.left.and.right"
         .Use { tool: .Arrow } => "arrow.up.right"
+        .Use { tool: .Line } => "line.diagonal"
         .Use { tool: .Box } => "rectangle"
+        .Use { tool: .Oval } => "oval"
+        .Use { tool: .Pen } => "scribble.variable"
+        .Use { tool: .Marker } => "highlighter"
         .Use { tool: .Text } => "textformat"
         .Use { tool: .Number } => "1.circle"
         .Use { tool: .Hide } => "eye.slash"
@@ -229,7 +283,7 @@ pub fn Canvas.bar(c: Canvas, s: Session) needs { Mac } {
             continue
         }
         if place.button == (Button.Use { tool: s.tool }) { c.fill(place.area.grow(-1.0), 7.0, CHOSEN, 1.0) }
-        let off = place.button == .Undo && s.marks.is_empty()
+        let off = place.button == .Undo && s.before.is_empty()
         c.symbol(place.button.symbol(), middle, 14.0, WHITE, if off { 0.35 } else { 1.0 })
     }
 }

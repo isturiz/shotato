@@ -2,12 +2,15 @@
 namespace shotato
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Move, Arrow, Box, Text, Number, Hide }
+pub enum Tool { Move, Arrow, Line, Box, Oval, Pen, Marker, Text, Number, Hide }
 
-pub const TOOLS: [Tool; 6] = [.Move, .Arrow, .Box, .Text, .Number, .Hide]
+pub const TOOLS: [Tool; 10] = [.Move, .Arrow, .Line, .Box, .Oval, .Pen, .Marker, .Text, .Number, .Hide]
 
 pub fn Tool.key(t: Tool) -> str {
-    match t { .Move => "v", .Arrow => "a", .Box => "r", .Text => "t", .Number => "n", .Hide => "b" }
+    match t {
+        .Move => "v", .Arrow => "a", .Line => "l", .Box => "r", .Oval => "o"
+        .Pen => "p", .Marker => "m", .Text => "t", .Number => "n", .Hide => "b"
+    }
 }
 
 @derive(Copy, Eq, Show)
@@ -23,7 +26,15 @@ pub enum Stage {
 
 /// What the mouse does while its button is down on a selection.
 @derive(Eq, Show)
-pub enum Drag { Idle, Moving { last: Point }, Resizing { handle: Handle }, Drawing { from: Point, mark: Mark } }
+pub enum Drag {
+    Idle
+    /// Moves the selection.
+    Moving { last: Point }
+    Resizing { handle: Handle }
+    Drawing { from: Point, mark: Mark }
+    /// Moves the chosen mark.
+    Carrying { last: Point, moved: bool }
+}
 
 @derive(Copy, Eq, Show)
 pub enum Action {
@@ -44,6 +55,8 @@ pub enum Purpose {
     Picture
     /// Only its text is wanted, so it ends as soon as something is selected.
     Words
+    /// It's copied as soon as something is selected.
+    Quick
 }
 
 @derive(Eq, Show)
@@ -60,13 +73,18 @@ pub struct Session {
     /// The color to hide things with, which is remembered apart.
     pub cover: u64 = 4
     pub marks: Vec<Mark> = []
-    /// What was undone, the last one at the end.
-    pub undone: Vec<Mark> = []
+    /// The mark that was clicked with the tool to move, as its place in `marks`.
+    pub chosen: Option<u64> = .None
+    /// The marks as they were before each change, the last one at the end.
+    pub before: Vec<Vec<Mark>> = []
+    /// The marks as they were before each time something was undone.
+    pub after: Vec<Vec<Mark>> = []
 }
 
 /// A drag shorter than this is a click.
 priv const CLICK: f64 = 4.0
-priv const REACH: f64 = 9.0
+/// How far from a corner or a side a press still takes hold of it.
+priv const HOLD: f64 = 9.0
 
 pub fn Session.start(screen: Size, move windows: Vec<Rect>, pointer: Point, purpose: Purpose) -> Session {
     Session { purpose, screen: Rect { x: 0.0, y: 0.0, w: screen.w, h: screen.h }, windows, stage: .Choosing { pointer } }
@@ -101,7 +119,7 @@ pub fn Session.press(mut s: Session, p: Point) -> Action {
     }
     if s.button_at(p) is .Some(b) { return s.push(b) }
     if s.bar().contains(p) { return .Redraw }
-    if area.handle_at(p, REACH) is .Some(handle) {
+    if area.handle_at(p, HOLD) is .Some(handle) {
         s.drag = .Resizing { handle }
         return .Redraw
     }
@@ -113,7 +131,14 @@ pub fn Session.press(mut s: Session, p: Point) -> Action {
     let color = s.color()
     let none = Rect.between(p, p)
     match s.tool {
-        .Move => { s.drag = .Moving { last: p } }
+        .Move => {
+            s.chosen = s.mark_at(p)
+            s.drag = if s.chosen.is_some() { .Carrying { last: p, moved: false } } else { .Moving { last: p } }
+        }
+        .Line => { s.drag = .Drawing { from: p, mark: Mark { shape: .Line { from: p, to: p }, color } } }
+        .Oval => { s.drag = .Drawing { from: p, mark: Mark { shape: .Oval { area: none }, color } } }
+        .Pen => { s.drag = .Drawing { from: p, mark: Mark { shape: .Pen { points: [p] }, color } } }
+        .Marker => { s.drag = .Drawing { from: p, mark: Mark { shape: .Marker { points: [p] }, color } } }
         .Arrow => { s.drag = .Drawing { from: p, mark: Mark { shape: .Arrow { from: p, to: p }, color } } }
         .Box => { s.drag = .Drawing { from: p, mark: Mark { shape: .Box { area: none }, color } } }
         .Hide => { s.drag = .Drawing { from: p, mark: Mark { shape: .Hide { area: none }, color } } }
@@ -146,15 +171,36 @@ pub fn Session.move_to(mut s: Session, p: Point, straight: bool) -> Action {
         .Resizing { handle } => { s.stage = .Ready { area: area.pull(handle, p).intersect(s.screen) } }
         .Drawing { from, mark } => {
             let color = mark.color
+            let end = if straight { square(from, p) } else { p }
             let shape: Shape = match mark.shape {
                 .Arrow { .. } => .Arrow { from, to: if straight { whole_angle(from, p) } else { p } }
-                .Hide { .. } => .Hide { area: Rect.between(from, if straight { square(from, p) } else { p }) }
-                _ => .Box { area: Rect.between(from, if straight { square(from, p) } else { p }) }
+                .Line { .. } => .Line { from, to: if straight { whole_angle(from, p) } else { p } }
+                .Oval { .. } => .Oval { area: Rect.between(from, end) }
+                .Hide { .. } => .Hide { area: Rect.between(from, end) }
+                .Pen { points } => .Pen { points: longer(points, from, p, straight) }
+                .Marker { points } => .Marker { points: longer(points, from, p, straight) }
+                .Box { .. } | .Text { .. } | .Number { .. } => .Box { area: Rect.between(from, end) }
             }
             s.drag = .Drawing { from, mark: Mark { shape: move shape, color } }
         }
+        .Carrying { last, moved } => {
+            // A click may tremble a little, and that isn't a move.
+            if !moved && last.distance(p) < CLICK { return .Redraw }
+            if !moved { s.remember() }
+            s.shift_chosen(p.x - last.x, p.y - last.y)
+            s.drag = .Carrying { last: p, moved: true }
+        }
     }
     .Redraw
+}
+
+/// A line drawn by hand that goes on to `p`, or a straight one from its start.
+priv fn longer(points: Vec<Point>, from: Point, p: Point, straight: bool) -> Vec<Point> {
+    if straight { return [from, whole_angle(from, p)] }
+    let out = points.clone()
+    // Closer than this it's only the hand that trembles.
+    if out.is_empty() || out[out.len() - 1].distance(p) >= 1.5 { out.push(p) }
+    out
 }
 
 pub fn Session.release(mut s: Session, p: Point) -> Action {
@@ -166,7 +212,7 @@ pub fn Session.release(mut s: Session, p: Point) -> Action {
             return .Redraw
         }
         s.stage = .Ready { area }
-        return s.chosen()
+        return s.selected()
     }
     match std.mem.replace(mut s.drag, .Idle) {
         .Drawing { mark, .. } => { if mark.shape.is_worth_it() { s.add(move mark) } }
@@ -175,7 +221,7 @@ pub fn Session.release(mut s: Session, p: Point) -> Action {
             // Resized to nothing: leave enough of it to make a picture.
             s.stage = .Ready { area: Rect { w: std.num.max(area.w, 1.0), h: std.num.max(area.h, 1.0), ..area }.keep_in(s.screen) }
         }
-        .Moving { .. } | .Idle => {}
+        .Moving { .. } | .Carrying { .. } | .Idle => {}
     }
     .Redraw
 }
@@ -184,40 +230,91 @@ pub fn Session.release(mut s: Session, p: Point) -> Action {
 pub fn Session.take_all(mut s: Session) -> Action {
     if !s.marks.is_empty() { return .Redraw }
     s.stage = .Ready { area: s.screen }
-    s.chosen()
+    s.selected()
 }
 
-priv fn Session.chosen(s: Session) -> Action { if s.purpose == .Words { .Read } else { .Redraw } }
+priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Picture => .Redraw } }
+
+/// Keeps the marks as they are, to come back to them. To be called before each change.
+priv fn Session.remember(mut s: Session) {
+    s.before.push(s.marks.clone())
+    s.after.clear()
+}
 
 pub fn Session.add(mut s: Session, move mark: Mark) {
+    s.remember()
     s.marks.push(move mark)
-    s.undone.clear()
 }
 
-/// Text was typed at `at`. Nothing is added when it's blank.
-pub fn Session.write(mut s: Session, at: Point, text: str) {
-    let mark = Mark { shape: .Text { at, text: text.clone() }, color: s.color() }
+/// Text was typed at `at`, and takes this much room. Nothing is added when it's blank.
+pub fn Session.write(mut s: Session, at: Point, text: str, size: Size) {
+    let mark = Mark { shape: .Text { at, text: text.clone(), size }, color: s.color() }
     if mark.shape.is_worth_it() { s.add(move mark) }
 }
 
 pub fn Session.undo(mut s: Session) {
-    if s.marks.is_empty() { return }
-    let last = s.marks.len() - 1
-    s.undone.push(s.marks[last].clone())
-    s.marks.truncate(last)
+    if s.before.is_empty() { return }
+    let last = s.before.len() - 1
+    s.after.push(s.marks.clone())
+    s.marks = s.before[last].clone()
+    s.before.truncate(last)
+    s.chosen = .None
 }
 
 pub fn Session.redo(mut s: Session) {
-    if s.undone.is_empty() { return }
-    let last = s.undone.len() - 1
-    s.marks.push(s.undone[last].clone())
-    s.undone.truncate(last)
+    if s.after.is_empty() { return }
+    let last = s.after.len() - 1
+    s.before.push(s.marks.clone())
+    s.marks = s.after[last].clone()
+    s.after.truncate(last)
+    s.chosen = .None
+}
+
+/// The mark below `p` that was drawn last.
+pub fn Session.mark_at(s: Session, p: Point) -> Option<u64> {
+    for i in 0..s.marks.len() {
+        let at = s.marks.len() - 1 - i
+        if s.marks[at].shape.is_at(p) { return .Some(at) }
+    }
+    .None
+}
+
+priv fn Session.shift_chosen(mut s: Session, dx: f64, dy: f64) {
+    let .Some(i) = s.chosen else { return }
+    let moved = s.marks[i].shape.offset(dx, dy)
+    s.marks[i].shape = move moved
+}
+
+/// Takes away the chosen mark.
+pub fn Session.remove_chosen(mut s: Session) {
+    let .Some(i) = s.chosen else { return }
+    s.remember()
+    s.marks = [s.marks[k].clone() for k in 0..s.marks.len() if k != i]
+    s.chosen = .None
+}
+
+/// Moves the chosen mark a little, or the selection when there is none.
+pub fn Session.nudge(mut s: Session, dx: f64, dy: f64) {
+    if s.chosen.is_some() {
+        s.remember()
+        s.shift_chosen(dx, dy)
+        return
+    }
+    if s.stage is .Ready { area } { s.stage = .Ready { area: area.offset(dx, dy).keep_in(s.screen) } }
 }
 
 pub fn Session.push(mut s: Session, b: Button) -> Action {
     match b {
-        .Use { tool } => { s.tool = tool; .Redraw }
+        .Use { tool } => {
+            s.tool = tool
+            s.chosen = .None
+            .Redraw
+        }
         .Paint { index } => {
+            if s.chosen is .Some(i) {
+                s.remember()
+                s.marks[i].color = PAINTS[index]
+            }
             if s.tool == .Hide { s.cover = index } else { s.paint = index }
             .Redraw
         }

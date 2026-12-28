@@ -40,6 +40,12 @@ priv const COMMAND: u64 = 0x100000
 priv const RETURN: u16 = 36
 priv const ENTER: u16 = 76
 priv const ESCAPE: u16 = 53
+priv const DELETE: u16 = 51
+priv const FORWARD_DELETE: u16 = 117
+priv const LEFT: u16 = 123
+priv const RIGHT: u16 = 124
+priv const DOWN: u16 = 125
+priv const UP: u16 = 126
 
 /// A window without a title doesn't take keys, unless its class says so. To be called once.
 pub fn make_window_class() -> Obj needs { Desk } {
@@ -102,7 +108,7 @@ priv fn new_layer(root: Obj, scale: f64) -> Obj needs { Desk } {
     l
 }
 
-pub fn Overlay.close(mut o: Overlay) needs { Mac, Desk } {
+pub fn Overlay.close(mut o: Overlay) needs { Mac, Desk, std.Unsafe } {
     o.stop_typing()
     free_escape(o.escape)
     Desk.hide(o.window, .None)
@@ -146,7 +152,12 @@ pub fn Overlay.redraw(o: Overlay) needs { Mac, Desk, std.Unsafe } {
     o.put(o.frame, area)
     let shown = s.shown()
     Desk.set_hidden(o.marks, shown.is_empty())
-    if !shown.is_empty() { o.paint(o.marks, area) { c => c.marks(shown) } }
+    if !shown.is_empty() {
+        o.paint(o.marks, area) { c =>
+            c.marks(shown)
+            if s.chosen is .Some(i) { c.choice(s.marks[i]) }
+        }
+    }
 
     let words = size_label(area, scale)
     let look = digits_ink(12.0, 0.23, WHITE)
@@ -182,9 +193,11 @@ priv fn Overlay.start_typing(mut o: Overlay, at: Point) needs { Mac, Desk } {
 }
 
 /// Keeps what was typed as a mark.
-priv fn Overlay.stop_typing(mut o: Overlay) needs { Desk } {
+priv fn Overlay.stop_typing(mut o: Overlay) needs { Mac, Desk, std.Unsafe } {
     let .Some(t) = o.typing else { return }
-    o.session.write(t.at, text_of(Desk.typed(t.view)))
+    let words = text_of(Desk.typed(t.view))
+    let size = ink(TEXT_SIZE, 0.3, BLACK).measure(words)
+    o.session.write(t.at, words, size)
     let _ = Desk.focus(o.window, .None)
     Desk.remove_view(t.view)
     Desk.release(t.view)
@@ -192,7 +205,7 @@ priv fn Overlay.stop_typing(mut o: Overlay) needs { Desk } {
 }
 
 /// Hears an event, and says what has to be done. `None` leaves it to macOS.
-pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, Desk } {
+pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, Desk, std.Unsafe } {
     let kind = Desk.kind(event)
     let shift = (Desk.flags(event) & SHIFT) != 0
     if kind == KEY_DOWN { return o.hear_key(event, shift) }
@@ -222,13 +235,13 @@ pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, D
 }
 
 /// Ends the text that is being typed, or else the capture.
-pub fn Overlay.cancel(mut o: Overlay) -> Action needs { Desk } {
+pub fn Overlay.cancel(mut o: Overlay) -> Action needs { Mac, Desk, std.Unsafe } {
     if o.typing.is_none() { return .Close }
     o.stop_typing()
     .Redraw
 }
 
-priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Action> needs { Mac, Desk } {
+priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Action> needs { Mac, Desk, std.Unsafe } {
     let code = Desk.key_code(event)
     let command = (Desk.flags(event) & COMMAND) != 0
     if code == ESCAPE { return .Some(o.cancel()) }
@@ -252,7 +265,9 @@ priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Acti
         return .Some(if key == "c" && ready { .Copy } else if key == "s" && ready { .Save } else if key == "t" && ready { .Read } else if key == "w" || key == "." { .Close } else { .Redraw })
     }
     if code == RETURN || code == ENTER { return .Some(if o.session.is_ready() { .Copy } else { .Redraw }) }
-    .Some(o.session.key(key) ?? .Redraw)
+    let step = if shift { 10.0 } else { 1.0 }
+    if code == DELETE || code == FORWARD_DELETE { o.session.remove_chosen() } else if code == LEFT { o.session.nudge(-step, 0.0) } else if code == RIGHT { o.session.nudge(step, 0.0) } else if code == UP { o.session.nudge(0.0, -step) } else if code == DOWN { o.session.nudge(0.0, step) } else { return .Some(o.session.key(key) ?? .Redraw) }
+    .Some(.Redraw)
 }
 
 /// The cursor for this place: an arrow over the bar, a cross to select and draw.

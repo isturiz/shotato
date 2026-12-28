@@ -161,7 +161,7 @@ fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     Stage.insert(Stage.focused(o.window), shotato.ns("¡Ñandú, café!"), Span { at: 0, length: 0 })
     wrong += expect(key(mut o, "a") is .None, "letters go to the text while typing")
     let _ = key(mut o, "\r", 36)
-    wrong += expect(o.session.marks.len() == 3 && o.session.marks[2].shape == (shotato.Shape.Text { at: at(420.0, 320.0), text: "¡Ñandú, café!" }), "typed text stays, with its accents")
+    wrong += expect(o.session.marks.len() == 3 && o.session.marks[2].shape == (shotato.Shape.Text { at: at(420.0, 320.0), text: "¡Ñandú, café!", size: o.session.marks[2].shape.bounds().size() }), "typed text stays, with its accents")
     let _ = key(mut o, "z", 0, COMMAND)
     wrong += expect(o.session.marks.len() == 2, "Command Z undoes")
     let _ = key(mut o, "Z", 0, COMMAND | 0x20000)

@@ -28,6 +28,7 @@ pub fn Rect.between(a: Point, b: Point) -> Rect {
 pub fn Rect.right(r: Rect) -> f64 { r.x + r.w }
 pub fn Rect.bottom(r: Rect) -> f64 { r.y + r.h }
 pub fn Rect.origin(r: Rect) -> Point { Point { x: r.x, y: r.y } }
+pub fn Rect.size(r: Rect) -> Size { Size { w: r.w, h: r.h } }
 pub fn Rect.center(r: Rect) -> Point { Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 } }
 pub fn Rect.is_empty(r: Rect) -> bool { r.w <= 0.0 || r.h <= 0.0 }
 

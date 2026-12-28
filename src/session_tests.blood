@@ -109,9 +109,9 @@ test "blank text isn't added" {
     let s = ready()
     let _ = s.key("t")
     assert s.press(at(300.0, 300.0)) == .Write { at: at(300.0, 300.0) }
-    s.write(at(300.0, 300.0), " \n ")
+    s.write(at(300.0, 300.0), " \n ", Size { w: 0.0, h: 0.0 })
     assert s.marks.is_empty()
-    s.write(at(300.0, 300.0), "¿Qué?")
+    s.write(at(300.0, 300.0), "¿Qué?", Size { w: 50.0, h: 24.0 })
     assert s.marks.len() == 1
 }
 
@@ -173,4 +173,80 @@ test "a capture for its words ends with the selection" {
     s = begin()
     s.purpose = .Words
     assert s.key("f") == .Some(.Read)
+}
+
+test "a quick capture copies as soon as something is selected" {
+    let s = begin()
+    s.purpose = .Quick
+    let _ = s.press(at(200.0, 200.0))
+    let _ = s.move_to(at(400.0, 300.0), false)
+    assert s.release(at(400.0, 300.0)) == .Copy
+}
+
+test "a line drawn by hand keeps its way, and is straight with Shift" {
+    let s = ready()
+    let _ = s.key("p")
+    let _ = s.press(at(300.0, 300.0))
+    for p in [at(310.0, 305.0), at(310.5, 305.0), at(330.0, 340.0)] { let _ = s.move_to(p, false) }
+    let _ = s.release(at(330.0, 340.0))
+    assert s.marks[0].shape == .Pen { points: [at(300.0, 300.0), at(310.0, 305.0), at(330.0, 340.0)] }
+    let _ = s.key("m")
+    drag(mut s, at(300.0, 300.0), at(400.0, 306.0), true)
+    assert s.marks[1].shape == .Marker { points: [at(300.0, 300.0), at(400.0, 300.0)] }
+}
+
+test "a mark can be moved, painted and removed, and all of it undone" {
+    let s = ready()
+    let _ = s.key("r")
+    drag(mut s, at(300.0, 300.0), at(400.0, 380.0))
+    let first = s.marks.clone()
+    let _ = s.key("v")
+    // By its line.
+    drag(mut s, at(300.0, 340.0), at(320.0, 350.0))
+    assert s.marks[0].shape == .Box { area: Rect { x: 320.0, y: 310.0, w: 100.0, h: 80.0 } }
+    assert s.area() == ready().area()
+    let _ = s.push(.Paint { index: 2 })
+    assert s.marks[0].color == PAINTS[2]
+    s.remove_chosen()
+    assert s.marks.is_empty() && s.chosen is .None
+    s.undo(); s.undo(); s.undo()
+    assert s.marks == first
+    s.redo()
+    assert s.marks[0].shape.bounds() == Rect { x: 320.0, y: 310.0, w: 100.0, h: 80.0 }
+}
+
+test "a click on a mark that doesn't move it leaves nothing to undo" {
+    let s = ready()
+    let _ = s.key("n")
+    drag(mut s, at(300.0, 300.0), at(300.0, 300.0))
+    let _ = s.key("v")
+    drag(mut s, at(300.0, 300.0), at(300.0, 300.0))
+    let _ = s.press(at(300.0, 300.0))
+    let _ = s.release(at(300.0, 300.0))
+    s.undo()
+    assert s.marks.is_empty()
+}
+
+test "the inside of a box belongs to what is in it" {
+    let s = ready()
+    let _ = s.key("r")
+    drag(mut s, at(300.0, 300.0), at(500.0, 450.0))
+    assert s.mark_at(at(400.0, 375.0)) is .None
+    let _ = s.key("o")
+    drag(mut s, at(350.0, 350.0), at(450.0, 400.0))
+    assert s.mark_at(at(350.0, 375.0)) == .Some(1)
+    assert s.mark_at(at(400.0, 300.0)) == .Some(0)
+    assert s.mark_at(at(400.0, 375.0)) is .None
+}
+
+test "arrow keys move the chosen mark, or else the selection" {
+    let s = ready()
+    s.nudge(-10.0, 0.0)
+    assert s.area().x == 190.0
+    let _ = s.key("n")
+    drag(mut s, at(300.0, 300.0), at(300.0, 300.0))
+    s.chosen = .Some(0)
+    s.nudge(0.0, 1.0)
+    assert s.marks[0].shape == .Number { at: at(300.0, 301.0) }
+    assert s.area().x == 190.0
 }

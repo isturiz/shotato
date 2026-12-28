@@ -13,9 +13,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
 
 fn at(x: f64, y: f64) -> shotato.Point { shotato.Point { x, y } }
 
-fn drag(mut s: shotato.Session, from: shotato.Point, to: shotato.Point) {
+fn drag(mut s: shotato.Session, from: shotato.Point, to: shotato.Point, straight: bool = false) {
     let _ = s.press(from)
-    let _ = s.move_to(to, false)
+    let _ = s.move_to(to, straight)
     let _ = s.release(to)
 }
 
@@ -39,8 +39,19 @@ fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
     let _ = s.key("b")
     drag(mut s, at(170.0, 268.0), at(420.0, 290.0))
     let _ = s.push(.Use { tool: .Text })
-    s.write(at(430.0, 325.0), "¡Mira esto!\nDos líneas")
+    s.write(at(430.0, 325.0), "¡Mira esto!\nDos líneas", shotato.Size { w: 100.0, h: 48.0 })
+    let _ = s.push(.Paint { index: 2 })
+    let _ = s.key("o")
+    drag(mut s, at(115.0, 335.0), at(178.0, 358.0))
+    let _ = s.key("l")
+    drag(mut s, at(182.0, 392.0), at(330.0, 392.0))
+    let _ = s.key("p")
+    let _ = s.press(at(560.0, 260.0))
+    for i in 1..40 { let _ = s.move_to(at(560.0 + i.to_f64() * 2.6, 260.0 + (i.to_f64() / 4.0).sin() * 14.0), false) }
+    let _ = s.release(at(664.0, 260.0))
     let _ = s.push(.Paint { index: 1 })
+    let _ = s.key("m")
+    drag(mut s, at(125.0, 212.0), at(330.0, 212.0), true)
     let _ = s.key("n")
     for p in [at(600.0, 110.0), at(640.0, 110.0), at(660.0, 150.0)] { drag(mut s, p, p) }
 

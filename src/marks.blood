@@ -26,9 +26,15 @@ pub fn Color.ink(c: Color) -> Color { if c.light() > 0.6 { BLACK } else { WHITE 
 @derive(Eq, Show)
 pub enum Shape {
     Arrow { from: Point, to: Point }
+    Line { from: Point, to: Point }
     Box { area: Rect }
-    /// Its top left corner. Lines are separated by `\n`.
-    Text { at: Point, text: str }
+    Oval { area: Rect }
+    /// Drawn by hand.
+    Pen { points: Vec<Point> }
+    /// A wide line that lets through what is below.
+    Marker { points: Vec<Point> }
+    /// Its top left corner, and how much room it takes. Lines are separated by `\n`.
+    Text { at: Point, text: str, size: Size }
     /// Its center. Which number it shows depends on those before it.
     Number { at: Point }
     /// Covers what is below with one color, so nothing of it is left in the picture.
@@ -45,14 +51,93 @@ pub const NUMBER_RADIUS: f64 = 14.0
 /// Smaller drags are slips of the hand, not marks.
 priv const SMALLEST: f64 = 4.0
 
+pub const MARKER: f64 = 18.0
+
+/// How far from a line a click still takes it.
+priv const REACH: f64 = 7.0
+
 /// Whether there is enough of it to be kept.
 pub fn Shape.is_worth_it(s: Shape) -> bool {
     match s {
-        .Arrow { from, to } => from.distance(to) >= SMALLEST
-        .Box { area } | .Hide { area } => area.w >= SMALLEST && area.h >= SMALLEST
+        .Arrow { from, to } | .Line { from, to } => from.distance(to) >= SMALLEST
+        .Box { area } | .Oval { area } | .Hide { area } => area.w >= SMALLEST && area.h >= SMALLEST
+        .Pen { points } | .Marker { points } => points.len() > 1
         .Text { text, .. } => !text.trim().is_empty()
         .Number { .. } => true
     }
+}
+
+/// The rectangle around it, without the width of its lines.
+pub fn Shape.bounds(s: Shape) -> Rect {
+    match s {
+        .Arrow { from, to } | .Line { from, to } => Rect.between(from, to)
+        .Box { area } | .Oval { area } | .Hide { area } => area
+        .Pen { points } | .Marker { points } => around(points)
+        .Text { at, size, .. } => Rect { x: at.x, y: at.y, w: size.w, h: size.h }
+        .Number { at } => Rect { x: at.x, y: at.y, w: 0.0, h: 0.0 }.grow(NUMBER_RADIUS)
+    }
+}
+
+priv fn around(points: Vec<Point>) -> Rect {
+    if points.is_empty() { return Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let low = points[0]
+    let high = points[0]
+    for p in points {
+        low = Point { x: std.num.min(low.x, p.x), y: std.num.min(low.y, p.y) }
+        high = Point { x: std.num.max(high.x, p.x), y: std.num.max(high.y, p.y) }
+    }
+    Rect.between(low, high)
+}
+
+/// The same shape somewhere else.
+pub fn Shape.offset(s: Shape, dx: f64, dy: f64) -> Shape {
+    match s {
+        .Arrow { from, to } => .Arrow { from: from.offset(dx, dy), to: to.offset(dx, dy) }
+        .Line { from, to } => .Line { from: from.offset(dx, dy), to: to.offset(dx, dy) }
+        .Box { area } => .Box { area: area.offset(dx, dy) }
+        .Oval { area } => .Oval { area: area.offset(dx, dy) }
+        .Hide { area } => .Hide { area: area.offset(dx, dy) }
+        .Pen { points } => .Pen { points: [p.offset(dx, dy) for p in points] }
+        .Marker { points } => .Marker { points: [p.offset(dx, dy) for p in points] }
+        .Text { at, text, size } => .Text { at: at.offset(dx, dy), text: text.clone(), size }
+        .Number { at } => .Number { at: at.offset(dx, dy) }
+    }
+}
+
+/// Whether a click at `p` takes it. A box or an oval is taken by its line, because what is inside of it can be another mark.
+pub fn Shape.is_at(s: Shape, p: Point) -> bool {
+    match s {
+        .Arrow { from, to } | .Line { from, to } => from_line(p, from, to) <= REACH
+        .Box { area } => area.grow(REACH).contains(p) && !area.grow(-REACH).contains(p)
+        .Oval { area } => in_oval(area.grow(REACH), p) && !in_oval(area.grow(-REACH), p)
+        .Hide { .. } | .Text { .. } => s.bounds().grow(2.0).contains(p)
+        .Number { at } => at.distance(p) <= NUMBER_RADIUS + 2.0
+        .Pen { points } => near(points, p, REACH)
+        .Marker { points } => near(points, p, MARKER / 2.0)
+    }
+}
+
+priv fn in_oval(area: Rect, p: Point) -> bool {
+    if area.is_empty() { return false }
+    let c = area.center()
+    let x = (p.x - c.x) / (area.w / 2.0)
+    let y = (p.y - c.y) / (area.h / 2.0)
+    x * x + y * y <= 1.0
+}
+
+priv fn near(points: Vec<Point>, p: Point, reach: f64) -> bool {
+    for i in 1..points.len() { if from_line(p, points[i - 1], points[i]) <= reach { return true } }
+    false
+}
+
+/// How far `p` is from the line between `a` and `b`.
+priv fn from_line(p: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let long = dx * dx + dy * dy
+    if long == 0.0 { return p.distance(a) }
+    let along = std.num.max(std.num.min(((p.x - a.x) * dx + (p.y - a.y) * dy) / long, 1.0), 0.0)
+    p.distance(a.offset(dx * along, dy * along))
 }
 
 /// The outline of an arrow as one shape, so that its line and head don't overlap when they're filled. It starts thin and ends at the tip.
