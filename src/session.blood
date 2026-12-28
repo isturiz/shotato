@@ -1,0 +1,250 @@
+/// One capture, from the frozen screen to the finished picture. It knows nothing about macOS: it's told what the mouse and the keys do, and answers what has to happen.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Move, Arrow, Box, Text, Number, Hide }
+
+pub const TOOLS: [Tool; 6] = [.Move, .Arrow, .Box, .Text, .Number, .Hide]
+
+pub fn Tool.key(t: Tool) -> str {
+    match t { .Move => "v", .Arrow => "a", .Box => "r", .Text => "t", .Number => "n", .Hide => "b" }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Button { Use { tool: Tool }, Paint { index: u64 }, Undo, Read, Save, Copy, Close }
+
+@derive(Copy, Eq, Show)
+pub enum Stage {
+    /// Nothing is selected. A click takes the window below the pointer.
+    Choosing { pointer: Point }
+    Selecting { from: Point, to: Point }
+    Ready { area: Rect }
+}
+
+/// What the mouse does while its button is down on a selection.
+@derive(Eq, Show)
+pub enum Drag { Idle, Moving { last: Point }, Resizing { handle: Handle }, Drawing { from: Point, mark: Mark } }
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    /// Something may look different now.
+    Redraw
+    /// Text is to be typed here.
+    Write { at: Point }
+    Copy
+    Save
+    /// Copies the text that can be read in the selection.
+    Read
+    Close
+}
+
+@derive(Eq, Show)
+pub struct Session {
+    pub screen: Rect
+    /// Windows, the one in front first.
+    pub windows: Vec<Rect>
+    pub stage: Stage
+    pub drag: Drag = .Idle
+    pub tool: Tool = .Arrow
+    /// The color for marks, as its place in `PAINTS`.
+    pub paint: u64 = 0
+    /// The color to hide things with, which is remembered apart.
+    pub cover: u64 = 4
+    pub marks: Vec<Mark> = []
+    /// What was undone, the last one at the end.
+    pub undone: Vec<Mark> = []
+}
+
+/// A drag shorter than this is a click.
+priv const CLICK: f64 = 4.0
+priv const REACH: f64 = 9.0
+
+pub fn Session.start(screen: Size, move windows: Vec<Rect>, pointer: Point) -> Session {
+    Session { screen: Rect { x: 0.0, y: 0.0, w: screen.w, h: screen.h }, windows, stage: .Choosing { pointer } }
+}
+
+/// The window below `p`, without the parts that are off the screen, or the whole screen.
+pub fn Session.window_at(s: Session, p: Point) -> Rect {
+    for w in s.windows { if w.contains(p) { return w.intersect(s.screen) } }
+    s.screen
+}
+
+/// What to show as selected, also before there is a selection.
+pub fn Session.area(s: Session) -> Rect {
+    match s.stage {
+        .Choosing { pointer } => s.window_at(pointer)
+        .Selecting { from, to } => if from.distance(to) < CLICK { s.window_at(from) } else { Rect.between(from, to).intersect(s.screen) }
+        .Ready { area } => area
+    }
+}
+
+pub fn Session.is_ready(s: Session) -> bool { s.stage is .Ready { .. } }
+
+/// The color of the tool in use, as its place in `PAINTS`.
+pub fn Session.paint_now(s: Session) -> u64 { if s.tool == .Hide { s.cover } else { s.paint } }
+
+pub fn Session.color(s: Session) -> Color { PAINTS[s.paint_now()] }
+
+pub fn Session.press(mut s: Session, p: Point) -> Action {
+    let .Ready { area } = s.stage else {
+        s.stage = .Selecting { from: p, to: p }
+        return .Redraw
+    }
+    if s.button_at(p) is .Some(b) { return s.push(b) }
+    if s.bar().contains(p) { return .Redraw }
+    if area.handle_at(p, REACH) is .Some(handle) {
+        s.drag = .Resizing { handle }
+        return .Redraw
+    }
+    if !area.contains(p) {
+        // With marks, a click beside the selection would lose work.
+        if s.marks.is_empty() { s.stage = .Selecting { from: p, to: p } }
+        return .Redraw
+    }
+    let color = s.color()
+    let none = Rect.between(p, p)
+    match s.tool {
+        .Move => { s.drag = .Moving { last: p } }
+        .Arrow => { s.drag = .Drawing { from: p, mark: Mark { shape: .Arrow { from: p, to: p }, color } } }
+        .Box => { s.drag = .Drawing { from: p, mark: Mark { shape: .Box { area: none }, color } } }
+        .Hide => { s.drag = .Drawing { from: p, mark: Mark { shape: .Hide { area: none }, color } } }
+        .Number => s.add(Mark { shape: .Number { at: p }, color })
+        .Text => return .Write { at: p }
+    }
+    .Redraw
+}
+
+/// The pointer is at `p`, with its button down or not. `straight` keeps arrows on whole angles and makes boxes square.
+pub fn Session.move_to(mut s: Session, p: Point, straight: bool) -> Action {
+    let area = match s.stage {
+        .Choosing { .. } => {
+            s.stage = .Choosing { pointer: p }
+            return .Redraw
+        }
+        .Selecting { from, .. } => {
+            s.stage = .Selecting { from, to: if straight { square(from, p) } else { p } }
+            return .Redraw
+        }
+        .Ready { area } => area
+    }
+    match s.drag {
+        .Idle => {}
+        .Moving { last } => {
+            let moved = area.offset(p.x - last.x, p.y - last.y).keep_in(s.screen)
+            s.drag = .Moving { last: p }
+            s.stage = .Ready { area: moved }
+        }
+        .Resizing { handle } => { s.stage = .Ready { area: area.pull(handle, p).intersect(s.screen) } }
+        .Drawing { from, mark } => {
+            let color = mark.color
+            let shape: Shape = match mark.shape {
+                .Arrow { .. } => .Arrow { from, to: if straight { whole_angle(from, p) } else { p } }
+                .Hide { .. } => .Hide { area: Rect.between(from, if straight { square(from, p) } else { p }) }
+                _ => .Box { area: Rect.between(from, if straight { square(from, p) } else { p }) }
+            }
+            s.drag = .Drawing { from, mark: Mark { shape: move shape, color } }
+        }
+    }
+    .Redraw
+}
+
+pub fn Session.release(mut s: Session, p: Point) -> Action {
+    if s.stage is .Selecting { .. } {
+        let area = s.area()
+        // A line without width isn't a picture, so the choice starts again.
+        s.stage = if area.w < 1.0 || area.h < 1.0 { .Choosing { pointer: p } } else { .Ready { area } }
+        return .Redraw
+    }
+    match std.mem.replace(mut s.drag, .Idle) {
+        .Drawing { mark, .. } => { if mark.shape.is_worth_it() { s.add(move mark) } }
+        .Resizing { .. } => {
+            let area = s.area()
+            // Resized to nothing: leave enough of it to make a picture.
+            s.stage = .Ready { area: Rect { w: std.num.max(area.w, 1.0), h: std.num.max(area.h, 1.0), ..area }.keep_in(s.screen) }
+        }
+        .Moving { .. } | .Idle => {}
+    }
+    .Redraw
+}
+
+/// Takes the whole screen.
+pub fn Session.take_all(mut s: Session) -> Action {
+    if s.marks.is_empty() { s.stage = .Ready { area: s.screen } }
+    .Redraw
+}
+
+pub fn Session.add(mut s: Session, move mark: Mark) {
+    s.marks.push(move mark)
+    s.undone.clear()
+}
+
+/// Text was typed at `at`. Nothing is added when it's blank.
+pub fn Session.write(mut s: Session, at: Point, text: str) {
+    let mark = Mark { shape: .Text { at, text: text.clone() }, color: s.color() }
+    if mark.shape.is_worth_it() { s.add(move mark) }
+}
+
+pub fn Session.undo(mut s: Session) {
+    if s.marks.is_empty() { return }
+    let last = s.marks.len() - 1
+    s.undone.push(s.marks[last].clone())
+    s.marks.truncate(last)
+}
+
+pub fn Session.redo(mut s: Session) {
+    if s.undone.is_empty() { return }
+    let last = s.undone.len() - 1
+    s.marks.push(s.undone[last].clone())
+    s.undone.truncate(last)
+}
+
+pub fn Session.push(mut s: Session, b: Button) -> Action {
+    match b {
+        .Use { tool } => { s.tool = tool; .Redraw }
+        .Paint { index } => {
+            if s.tool == .Hide { s.cover = index } else { s.paint = index }
+            .Redraw
+        }
+        .Undo => { s.undo(); .Redraw }
+        .Read => .Read
+        .Save => .Save
+        .Copy => .Copy
+        .Close => .Close
+    }
+}
+
+/// A key without Command. `None` when it means nothing here.
+pub fn Session.key(mut s: Session, key: str) -> Option<Action> {
+    if key == "f" { return .Some(s.take_all()) }
+    if !s.is_ready() { return .None }
+    for tool in TOOLS { if tool.key() == key { return .Some(s.push(.Use { tool })) } }
+    .None
+}
+
+/// The marks, with the one that is being drawn.
+pub fn Session.shown(s: Session) -> Vec<Mark> {
+    let all = s.marks.clone()
+    if s.drag is .Drawing { mark, .. } { all.push(mark.clone()) }
+    all
+}
+
+/// The end of a line from `from` towards `to`, turned to the nearest eighth of a circle.
+priv fn whole_angle(from: Point, to: Point) -> Point {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let ax = dx.abs()
+    let ay = dy.abs()
+    // The tangent of 22.5 degrees, halfway between two of the angles.
+    if ay < ax * 0.41421356 { return Point { x: to.x, y: from.y } }
+    if ax < ay * 0.41421356 { return Point { x: from.x, y: to.y } }
+    let side = (ax + ay) / 2.0
+    from.offset(if dx < 0.0 { -side } else { side }, if dy < 0.0 { -side } else { side })
+}
+
+/// The corner across from `from` that makes a square as large as the longer side.
+priv fn square(from: Point, to: Point) -> Point {
+    let dx = to.x - from.x
+    let dy = to.y - from.y
+    let side = std.num.max(dx.abs(), dy.abs())
+    from.offset(if dx < 0.0 { -side } else { side }, if dy < 0.0 { -side } else { side })
+}

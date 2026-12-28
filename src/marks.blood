@@ -1,0 +1,79 @@
+/// What is drawn on top of a capture.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub struct Color { pub r: f64, pub g: f64, pub b: f64 }
+
+pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0 }
+pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0 }
+
+/// The colors to draw with. The first is the one at the start.
+pub const PAINTS: [Color; 6] = [
+    Color { r: 0.93, g: 0.18, b: 0.22 }
+    Color { r: 1.0, g: 0.76, b: 0.03 }
+    Color { r: 0.16, g: 0.7, b: 0.35 }
+    Color { r: 0.13, g: 0.48, b: 0.96 }
+    BLACK
+    WHITE
+]
+
+/// How light a color looks, from 0 to 1.
+pub fn Color.light(c: Color) -> f64 { c.r * 0.299 + c.g * 0.587 + c.b * 0.114 }
+
+/// Black or white, whichever can be read on `c`.
+pub fn Color.ink(c: Color) -> Color { if c.light() > 0.6 { BLACK } else { WHITE } }
+
+@derive(Eq, Show)
+pub enum Shape {
+    Arrow { from: Point, to: Point }
+    Box { area: Rect }
+    /// Its top left corner. Lines are separated by `\n`.
+    Text { at: Point, text: str }
+    /// Its center. Which number it shows depends on those before it.
+    Number { at: Point }
+    /// Covers what is below with one color, so nothing of it is left in the picture.
+    Hide { area: Rect }
+}
+
+@derive(Eq, Show)
+pub struct Mark { pub shape: Shape, pub color: Color }
+
+pub const LINE: f64 = 4.0
+pub const TEXT_SIZE: f64 = 20.0
+pub const NUMBER_RADIUS: f64 = 14.0
+
+/// Smaller drags are slips of the hand, not marks.
+priv const SMALLEST: f64 = 4.0
+
+/// Whether there is enough of it to be kept.
+pub fn Shape.is_worth_it(s: Shape) -> bool {
+    match s {
+        .Arrow { from, to } => from.distance(to) >= SMALLEST
+        .Box { area } | .Hide { area } => area.w >= SMALLEST && area.h >= SMALLEST
+        .Text { text, .. } => !text.trim().is_empty()
+        .Number { .. } => true
+    }
+}
+
+/// The outline of an arrow as one shape, so that its line and head don't overlap when they're filled. It starts thin and ends at the tip.
+pub fn arrow_outline(from: Point, to: Point, width: f64) -> Vec<Point> {
+    let length = from.distance(to)
+    if length == 0.0 { return [] }
+    let ux = (to.x - from.x) / length
+    let uy = (to.y - from.y) / length
+    // A short arrow has a head that fits in it.
+    let head = std.num.min(width * 4.5, length * 0.6)
+    let half = head * 0.55
+    let neck = to.offset(-ux * head, -uy * head)
+    let thick = std.num.min(width * 0.75, half * 0.5)
+    let thin = thick * 0.4
+    [
+        from.offset(-uy * thin, ux * thin)
+        neck.offset(-uy * thick, ux * thick)
+        neck.offset(-uy * half, ux * half)
+        to
+        neck.offset(uy * half, -ux * half)
+        neck.offset(uy * thick, -ux * thick)
+        from.offset(uy * thin, -ux * thin)
+    ]
+}

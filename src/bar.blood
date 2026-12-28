@@ -1,0 +1,65 @@
+/// The bar with tools, colors and what to do with the picture.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub struct Place { pub button: Button, pub area: Rect }
+
+pub const BAR_HEIGHT: f64 = 40.0
+priv const SIDE: f64 = 32.0
+priv const DOT: f64 = 24.0
+priv const PAD: f64 = 4.0
+priv const GAP: f64 = 9.0
+/// Between the selection and the bar.
+priv const AWAY: f64 = 10.0
+
+/// The buttons from left to right, in the groups that a line separates.
+priv fn groups() -> Vec<Vec<Button>> {
+    [
+        [Button.Use { tool } for tool in TOOLS]
+        [Button.Paint { index } for index in 0..PAINTS.len()]
+        [.Undo, .Read]
+        [.Close, .Save, .Copy]
+    ]
+}
+
+priv fn Button.width(b: Button) -> f64 { if b is .Paint { .. } { DOT } else { SIDE } }
+
+pub fn bar_width() -> f64 {
+    let w = PAD * 2.0 - GAP
+    for group in groups() {
+        w += GAP
+        for b in group { w += b.width() }
+    }
+    w
+}
+
+/// Where the bar goes: below the selection, above it when there is no room, and else inside of it.
+pub fn Session.bar(s: Session) -> Rect {
+    let area = s.area()
+    let w = bar_width()
+    let below = area.bottom() + AWAY
+    let above = area.y - AWAY - BAR_HEIGHT
+    let y = if below + BAR_HEIGHT <= s.screen.bottom() { below } else if above >= s.screen.y { above } else { area.bottom() - AWAY - BAR_HEIGHT }
+    Rect { x: area.right() - w, y, w, h: BAR_HEIGHT }.keep_in(s.screen)
+}
+
+/// Each button with its place on the screen.
+pub fn Session.places(s: Session) -> Vec<Place> {
+    let bar = s.bar()
+    let x = bar.x + PAD - GAP
+    let out: Vec<Place> = []
+    for group in groups() {
+        x += GAP
+        for b in group {
+            out.push(Place { button: b, area: Rect { x, y: bar.y + PAD, w: b.width(), h: SIDE } })
+            x += b.width()
+        }
+    }
+    out
+}
+
+/// The button below `p`.
+pub fn Session.button_at(s: Session, p: Point) -> Option<Button> {
+    for place in s.places() { if place.area.contains(p) { return .Some(place.button) } }
+    .None
+}
