@@ -1,0 +1,60 @@
+/// Draws a made-up capture as it looks on the screen, to see it without taking one: `blood run shotato.probe.main FILE.png`.
+namespace shotato.probe
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let path = if args.is_empty() { "build/probe.png" } else { args[0].clone() }
+    provide { std.Unsafe } { provide { shotato.Mac } {
+        let pool = shotato.Mac.pool_push()
+        defer shotato.Mac.pool_pop(pool)
+        if draw(path) { 0 } else { std.sys.Stdio.eprintln("can't write $path"); 1 }
+    } }
+}
+
+fn at(x: f64, y: f64) -> shotato.Point { shotato.Point { x, y } }
+
+fn drag(mut s: shotato.Session, from: shotato.Point, to: shotato.Point) {
+    let _ = s.press(from)
+    let _ = s.move_to(to, false)
+    let _ = s.release(to)
+}
+
+fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
+    let screen = shotato.Rect { x: 0.0, y: 0.0, w: 900.0, h: 560.0 }
+    let .Some(back) = shotato.Canvas.open(screen, 2.0, .None) else { return false }
+    defer back.close()
+    back.fill(screen, 0.0, shotato.Color { r: 0.35, g: 0.5, b: 0.62 }, 1.0)
+    back.fill(shotato.Rect { x: 90.0, y: 60.0, w: 620.0, h: 400.0 }, 12.0, shotato.WHITE, 1.0)
+    let words = shotato.ink(15.0, 0.0, shotato.BLACK)
+    for i in 0..9 { back.text("Line ${i + 1}: the quick brown fox jumps over the lazy dog, again and again", at(120.0, 100.0 + i.to_f64() * 34.0), words) }
+    let .Some(picture) = back.picture() else { return false }
+    defer shotato.Mac.release_cf(picture)
+
+    let s = shotato.Session.start(shotato.Size { w: screen.w, h: screen.h }, [], at(0.0, 0.0))
+    drag(mut s, at(100.0, 80.0), at(690.0, 430.0))
+    drag(mut s, at(420.0, 330.0), at(230.0, 215.0))
+    let _ = s.push(.Paint { index: 3 })
+    let _ = s.key("r")
+    drag(mut s, at(112.0, 130.0), at(400.0, 160.0))
+    let _ = s.key("b")
+    drag(mut s, at(170.0, 268.0), at(420.0, 290.0))
+    let _ = s.push(.Use { tool: .Text })
+    s.write(at(430.0, 325.0), "¡Mira esto!\nDos líneas")
+    let _ = s.push(.Paint { index: 1 })
+    let _ = s.key("n")
+    for p in [at(600.0, 110.0), at(640.0, 110.0), at(660.0, 150.0)] { drag(mut s, p, p) }
+
+    let .Some(done) = shotato.finish(picture, s, 2.0) else { return false }
+    defer shotato.Mac.release_cf(done)
+    let .Some(c) = shotato.Canvas.open(screen, 2.0, .None) else { return false }
+    defer c.close()
+    c.image(picture, screen)
+    c.fill(screen, 0.0, shotato.BLACK, 0.45)
+    c.image(done, s.area())
+    c.outline(s.area(), 0.0, 1.0, shotato.WHITE, 0.9)
+    c.bar(s)
+    let .Some(all) = c.picture() else { return false }
+    defer shotato.Mac.release_cf(all)
+    let .Some(data) = shotato.png(all) else { return false }
+    shotato.Mac.write_data(data, shotato.ns(path), true)
+}

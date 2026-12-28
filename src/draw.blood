@@ -1,0 +1,240 @@
+/// Draws on pictures in memory. The screen and the finished picture get the same marks from here.
+namespace shotato
+
+/// A picture to draw on, in points from its top left corner. End it with `close`.
+@derive(Copy)
+pub struct Canvas { priv context: Obj, priv height: f64 }
+
+/// Pixels as BGRA with the alpha multiplied in, which is what macOS draws fastest.
+priv const PIXELS: u32 = 8194
+
+/// A clear canvas for `area`, which keeps its places: what is drawn at the corner of `area` ends in the corner of the picture. Colors are those of `like`, or sRGB. `None` when there is no memory for it.
+pub fn Canvas.open(area: Rect, scale: f64, like: Option<Obj>) -> Option<Canvas> needs { Mac, std.Unsafe } {
+    let own = Mac.named_space(Mac.srgb_name().read())
+    defer Mac.release_cf(own)
+    let w = (area.w * scale).round()
+    let h = (area.h * scale).round()
+    if w < 1.0 || h < 1.0 { return .None }
+    let space = match like {
+        .Some(picture) => Mac.picture_space(picture) ?? own
+        .None => own
+    }
+    // The space of a picture may be one that can't be drawn in, such as a gray one.
+    let made = match Mac.bitmap(.None, w.to_u64(), h.to_u64(), 8, 0, space, PIXELS) {
+        .Some(c) => c
+        .None => {
+            let .Some(c) = Mac.bitmap(.None, w.to_u64(), h.to_u64(), 8, 0, own, PIXELS) else { return .None }
+            c
+        }
+    }
+    Mac.shift(made, 0.0, h)
+    Mac.stretch(made, scale, -scale)
+    Mac.shift(made, -area.x, -area.y)
+    .Some(Canvas { context: made, height: h })
+}
+
+pub fn Canvas.close(c: Canvas) needs { Mac } { Mac.release_cf(c.context) }
+
+/// The picture as it is now. Whoever asks releases it.
+pub fn Canvas.picture(c: Canvas) -> Option<Obj> needs { Mac } { Mac.picture_of(c.context) }
+
+/// Draws a picture that fills `area`.
+pub fn Canvas.image(c: Canvas, picture: Obj, area: Rect) needs { Mac } {
+    Mac.keep_state(c.context)
+    defer Mac.restore_state(c.context)
+    // Pictures stand on their feet, and the canvas is upside down for them.
+    Mac.shift(c.context, 0.0, area.y * 2.0 + area.h)
+    Mac.stretch(c.context, 1.0, -1.0)
+    Mac.draw_picture(c.context, area, picture)
+}
+
+priv fn Canvas.paint(c: Canvas, color: Color, alpha: f64) needs { Mac } {
+    let made = Mac.srgb(color.r, color.g, color.b, alpha)
+    defer Mac.release_cf(made)
+    Mac.fill_color(c.context, made)
+    Mac.line_color(c.context, made)
+}
+
+/// A soft shadow under all that follows, until the state is restored. It keeps marks visible on what has their color.
+priv fn Canvas.lift(c: Canvas, blur: f64) needs { Mac } {
+    let dark = Mac.srgb(0.0, 0.0, 0.0, 0.4)
+    defer Mac.release_cf(dark)
+    Mac.shadow(c.context, Size { w: 0.0, h: 0.0 }, blur, .Some(dark))
+}
+
+pub fn Canvas.fill(c: Canvas, area: Rect, radius: f64, color: Color, alpha: f64) needs { Mac } {
+    c.paint(color, alpha)
+    if radius <= 0.0 { Mac.fill_rect(c.context, area); return }
+    let path = Mac.round_rect(area, radius, radius, .None)
+    defer Mac.release_cf(path)
+    Mac.add_path(c.context, path)
+    Mac.fill_path(c.context)
+}
+
+pub fn Canvas.outline(c: Canvas, area: Rect, radius: f64, width: f64, color: Color, alpha: f64) needs { Mac } {
+    c.paint(color, alpha)
+    // macOS doesn't accept corners larger than half of a side.
+    let r = std.num.max(std.num.min(radius, std.num.min(area.w, area.h) / 2.0), 0.0)
+    let path = Mac.round_rect(area, r, r, .None)
+    defer Mac.release_cf(path)
+    Mac.line_width(c.context, width)
+    Mac.add_path(c.context, path)
+    Mac.line_path(c.context)
+}
+
+pub fn Canvas.dot(c: Canvas, center: Point, radius: f64, color: Color, alpha: f64) needs { Mac } {
+    c.paint(color, alpha)
+    Mac.fill_oval(c.context, Rect { x: center.x - radius, y: center.y - radius, w: radius * 2.0, h: radius * 2.0 })
+}
+
+pub fn Canvas.ring(c: Canvas, center: Point, radius: f64, width: f64, color: Color, alpha: f64) needs { Mac } {
+    c.paint(color, alpha)
+    Mac.line_width(c.context, width)
+    Mac.line_oval(c.context, Rect { x: center.x - radius, y: center.y - radius, w: radius * 2.0, h: radius * 2.0 })
+}
+
+/// How text looks: its font and color.
+@derive(Copy)
+pub struct Ink { priv look: Obj }
+
+pub fn ink(size: f64, weight: f64, color: Color) -> Ink needs { Mac, std.Unsafe } { ink_of(Mac.font(Mac.font_class(), size, weight), color) }
+
+/// For numbers that change in place: all digits are as wide.
+pub fn digits_ink(size: f64, weight: f64, color: Color) -> Ink needs { Mac, std.Unsafe } { ink_of(Mac.digits_font(Mac.font_class(), size, weight), color) }
+
+priv fn ink_of(font: Obj, color: Color) -> Ink needs { Mac, std.Unsafe } {
+    let look = Mac.dictionary(Mac.dictionary_class())
+    Mac.put(look, font, Mac.font_key().read())
+    Mac.put(look, Mac.color(Mac.color_class(), color.r, color.g, color.b, 1.0), Mac.color_key().read())
+    Ink { look }
+}
+
+pub fn Ink.measure(i: Ink, text: str) -> Size needs { Mac } { Mac.text_size(ns(text), i.look) }
+
+/// AppKit draws text and symbols on a canvas that it's told about.
+priv fn Canvas.with_appkit(c: Canvas, f: () -> ()) needs { Mac } {
+    Mac.use_graphics(Mac.graphics_class(), .Some(Mac.graphics(Mac.graphics_class(), c.context, true)))
+    f()
+    Mac.use_graphics(Mac.graphics_class(), .None)
+}
+
+pub fn Canvas.text(c: Canvas, text: str, at: Point, i: Ink) needs { Mac } {
+    c.with_appkit() { Mac.draw_text(ns(text), at, i.look) }
+}
+
+/// Draws the symbol of macOS with this name, centered. Without one nothing is drawn.
+pub fn Canvas.symbol(c: Canvas, name: str, center: Point, size: f64, color: Color, alpha: f64) needs { Mac } {
+    let .Some(plain) = Mac.symbol(Mac.image_class(), ns(name), .None) else { return }
+    let cls = Mac.symbol_look_class()
+    let look = Mac.both_looks(Mac.symbol_look(cls, size, 0.23), Mac.symbol_color(cls, Mac.color(Mac.color_class(), color.r, color.g, color.b, 1.0)))
+    let image = Mac.with_look(plain, look) ?? plain
+    let s = Mac.image_size(image)
+    let to = Rect { x: center.x - s.w / 2.0, y: center.y - s.h / 2.0, w: s.w, h: s.h }
+    // 2 is NSCompositingOperationSourceOver, and an empty source is all of it.
+    c.with_appkit() { Mac.draw_image(image, to, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 2, alpha, true, .None) }
+}
+
+/// Draws the marks in their order.
+pub fn Canvas.marks(c: Canvas, marks: Vec<Mark>) needs { Mac, std.Unsafe } {
+    let number: u64 = 0
+    for m in marks {
+        Mac.keep_state(c.context)
+        defer Mac.restore_state(c.context)
+        match m.shape {
+            .Hide { area } => c.fill(area, 0.0, m.color, 1.0)
+            .Box { area } => {
+                c.lift(3.0)
+                c.outline(area, 3.0, LINE, m.color, 1.0)
+            }
+            .Arrow { from, to } => {
+                let points = arrow_outline(from, to, LINE)
+                if points.is_empty() { continue }
+                c.lift(3.0)
+                c.paint(m.color, 1.0)
+                Mac.add_lines(c.context, points, points.len())
+                Mac.close_path(c.context)
+                Mac.fill_path(c.context)
+            }
+            .Text { at, text } => {
+                c.lift(2.0)
+                c.text(text, at, ink(TEXT_SIZE, 0.3, m.color))
+            }
+            .Number { at } => {
+                number += 1
+                c.lift(3.0)
+                c.dot(at, NUMBER_RADIUS, m.color, 1.0)
+                Mac.shadow(c.context, Size { w: 0.0, h: 0.0 }, 0.0, .None)
+                let look = digits_ink(if number > 99 { 11.0 } else { 15.0 }, 0.4, m.color.ink())
+                let label = "$number"
+                let s = look.measure(label)
+                c.text(label, at.offset(-s.w / 2.0, -s.h / 2.0), look)
+            }
+        }
+    }
+}
+
+priv const BAR: Color = Color { r: 0.11, g: 0.11, b: 0.12 }
+priv const CHOSEN: Color = Color { r: 0.93, g: 0.18, b: 0.22 }
+
+priv fn Button.symbol(b: Button) -> str {
+    match b {
+        .Use { tool: .Move } => "arrow.up.and.down.and.arrow.left.and.right"
+        .Use { tool: .Arrow } => "arrow.up.right"
+        .Use { tool: .Box } => "rectangle"
+        .Use { tool: .Text } => "textformat"
+        .Use { tool: .Number } => "1.circle"
+        .Use { tool: .Hide } => "eye.slash"
+        .Paint { .. } => ""
+        .Undo => "arrow.uturn.backward"
+        .Read => "text.viewfinder"
+        .Save => "square.and.arrow.down"
+        .Copy => "doc.on.doc"
+        .Close => "xmark"
+    }
+}
+
+/// Draws the bar with its buttons where `Session.places` says that they are.
+pub fn Canvas.bar(c: Canvas, s: Session) needs { Mac } {
+    let bar = s.bar()
+    c.fill(bar, 10.0, BAR, 0.96)
+    c.outline(bar.grow(-0.5), 9.5, 1.0, WHITE, 0.12)
+    for place in s.places() {
+        let middle = place.area.center()
+        if place.button is .Paint { index } {
+            c.dot(middle, 7.0, PAINTS[index], 1.0)
+            // Dark ones would be lost on the bar.
+            if PAINTS[index].light() < 0.2 { c.ring(middle, 7.0, 1.0, WHITE, 0.4) }
+            if s.paint_now() == index { c.ring(middle, 10.0, 1.5, WHITE, 0.95) }
+            continue
+        }
+        if place.button == (Button.Use { tool: s.tool }) { c.fill(place.area.grow(-1.0), 7.0, CHOSEN, 1.0) }
+        let off = place.button == .Undo && s.marks.is_empty()
+        c.symbol(place.button.symbol(), middle, 14.0, WHITE, if off { 0.35 } else { 1.0 })
+    }
+}
+
+/// The size of the selection in pixels, as it's shown beside it.
+pub fn size_label(area: Rect, scale: f64) -> str {
+    let w = (area.w * scale).round().to_u64()
+    let h = (area.h * scale).round().to_u64()
+    "$w × $h"
+}
+
+/// `picture` as a PNG file, or `None` when macOS can't make one.
+pub fn png(picture: Obj) -> Option<Obj> needs { Mac } {
+    let out = Mac.data(Mac.data_class())
+    let .Some(writer) = Mac.image_writer(out, ns("public.png"), 1, .None) else { return .None }
+    defer Mac.release_cf(writer)
+    Mac.add_image(writer, picture, .None)
+    if Mac.finish_image(writer) { .Some(out) } else { .None }
+}
+
+/// The finished picture: what `area` holds of `screen`, a picture of all of it, with the marks. Whoever asks releases it.
+pub fn finish(screen: Obj, s: Session, scale: f64) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let area = s.area().to_pixels(scale).intersect(s.screen)
+    let .Some(c) = Canvas.open(area, scale, .Some(screen)) else { return .None }
+    defer c.close()
+    c.image(screen, s.screen)
+    c.marks(s.marks)
+    c.picture()
+}

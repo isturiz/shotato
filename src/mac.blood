@@ -1,0 +1,88 @@
+/// The parts of macOS that Shotato calls.
+namespace shotato
+
+/// Something of Objective-C or Core Foundation. Whoever creates one releases it. The rest belongs to macOS, and lives at least until the pool of the current turn is emptied.
+@derive(Copy, Eq) @repr(transparent)
+pub struct Obj { priv raw: u64 }
+
+@derive(Copy) @repr(transparent)
+pub struct Pool { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service Mac {
+    fn pool_push() -> Pool = "objc_autoreleasePoolPush"
+    fn pool_pop(p: Pool) = "objc_autoreleasePoolPop"
+    fn retain_cf(o: Obj) -> Obj = "CFRetain"
+    fn release_cf(o: Obj) = "CFRelease"
+
+    // Drawing
+    @c_symbol("kCGColorSpaceSRGB") fn srgb_name() -> std.ffi.Ptr<Obj>
+    fn named_space(name: Obj) -> Obj = "CGColorSpaceCreateWithName"
+    fn bitmap(data: Option<std.ffi.MutPtr<u8>>, w: u64, h: u64, bits: u64, row: u64, space: Obj, info: u32) -> Option<Obj> = "CGBitmapContextCreate"
+    fn picture_of(c: Obj) -> Option<Obj> = "CGBitmapContextCreateImage"
+    fn picture_width(i: Obj) -> u64 = "CGImageGetWidth"
+    fn picture_height(i: Obj) -> u64 = "CGImageGetHeight"
+    fn picture_space(i: Obj) -> Option<Obj> = "CGImageGetColorSpace"
+    fn draw_picture(c: Obj, move r: Rect, i: Obj) = "CGContextDrawImage"
+    fn keep_state(c: Obj) = "CGContextSaveGState"
+    fn restore_state(c: Obj) = "CGContextRestoreGState"
+    fn shift(c: Obj, x: f64, y: f64) = "CGContextTranslateCTM"
+    fn stretch(c: Obj, x: f64, y: f64) = "CGContextScaleCTM"
+    fn srgb(r: f64, g: f64, b: f64, a: f64) -> Obj = "CGColorCreateSRGB"
+    fn fill_color(c: Obj, color: Obj) = "CGContextSetFillColorWithColor"
+    fn line_color(c: Obj, color: Obj) = "CGContextSetStrokeColorWithColor"
+    fn line_width(c: Obj, w: f64) = "CGContextSetLineWidth"
+    fn shadow(c: Obj, move away: Size, blur: f64, color: Option<Obj>) = "CGContextSetShadowWithColor"
+    fn fill_rect(c: Obj, move r: Rect) = "CGContextFillRect"
+    fn fill_oval(c: Obj, move r: Rect) = "CGContextFillEllipseInRect"
+    fn line_oval(c: Obj, move r: Rect) = "CGContextStrokeEllipseInRect"
+    fn add_lines(c: Obj, @ptr points: [Point], n: u64) = "CGContextAddLines"
+    fn close_path(c: Obj) = "CGContextClosePath"
+    fn fill_path(c: Obj) = "CGContextFillPath"
+    fn line_path(c: Obj) = "CGContextStrokePath"
+    fn round_rect(move r: Rect, rx: f64, ry: f64, turn: Option<Obj>) -> Obj = "CGPathCreateWithRoundedRect"
+    fn add_path(c: Obj, p: Obj) = "CGContextAddPath"
+    fn clip(c: Obj) = "CGContextClip"
+
+    // Text and symbols
+    @objc_class("NSString") fn string_class() -> Obj
+    @objc("stringWithUTF8String:") fn string(cls: Obj, text: std.ffi.CStr) -> Obj
+    @objc("sizeWithAttributes:") fn text_size(s: Obj, how: Obj) -> Size
+    @objc("drawAtPoint:withAttributes:") fn draw_text(s: Obj, move at: Point, how: Obj)
+    @objc_class("NSMutableDictionary") fn dictionary_class() -> Obj
+    @objc("dictionary") fn dictionary(cls: Obj) -> Obj
+    @objc("setObject:forKey:") fn put(d: Obj, value: Obj, key: Obj)
+    @c_symbol("NSFontAttributeName") fn font_key() -> std.ffi.Ptr<Obj>
+    @c_symbol("NSForegroundColorAttributeName") fn color_key() -> std.ffi.Ptr<Obj>
+    @objc_class("NSFont") fn font_class() -> Obj
+    @objc("systemFontOfSize:weight:") fn font(cls: Obj, size: f64, weight: f64) -> Obj
+    @objc("monospacedDigitSystemFontOfSize:weight:") fn digits_font(cls: Obj, size: f64, weight: f64) -> Obj
+    @objc_class("NSColor") fn color_class() -> Obj
+    @objc("colorWithSRGBRed:green:blue:alpha:") fn color(cls: Obj, r: f64, g: f64, b: f64, a: f64) -> Obj
+    @objc_class("NSGraphicsContext") fn graphics_class() -> Obj
+    @objc("graphicsContextWithCGContext:flipped:") fn graphics(cls: Obj, c: Obj, flipped: bool) -> Obj
+    @objc("setCurrentContext:") fn use_graphics(cls: Obj, g: Option<Obj>)
+    @objc_class("NSImage") fn image_class() -> Obj
+    @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls: Obj, name: Obj, says: Option<Obj>) -> Option<Obj>
+    @objc_class("NSImageSymbolConfiguration") fn symbol_look_class() -> Obj
+    @objc("configurationWithPointSize:weight:") fn symbol_look(cls: Obj, size: f64, weight: f64) -> Obj
+    @objc("configurationWithHierarchicalColor:") fn symbol_color(cls: Obj, color: Obj) -> Obj
+    @objc("configurationByApplyingConfiguration:") fn both_looks(a: Obj, b: Obj) -> Obj
+    @objc("imageWithSymbolConfiguration:") fn with_look(i: Obj, look: Obj) -> Option<Obj>
+    @objc("size") fn image_size(i: Obj) -> Size
+    @objc("drawInRect:fromRect:operation:fraction:respectFlipped:hints:")
+    fn draw_image(i: Obj, move to: Rect, move from: Rect, how: u64, alpha: f64, flipped: bool, hints: Option<Obj>)
+
+    // Files
+    @objc_class("NSMutableData") fn data_class() -> Obj
+    @objc("data") fn data(cls: Obj) -> Obj
+    @objc("writeToFile:atomically:") fn write_data(d: Obj, path: Obj, whole: bool) -> bool
+    fn image_writer(into: Obj, kind: Obj, count: u64, options: Option<Obj>) -> Option<Obj> = "CGImageDestinationCreateWithData"
+    fn add_image(w: Obj, i: Obj, options: Option<Obj>) = "CGImageDestinationAddImage"
+    fn finish_image(w: Obj) -> bool = "CGImageDestinationFinalize"
+}
+
+/// Text for macOS. With a NUL in it, it's empty.
+pub fn ns(text: str) -> Obj needs { Mac } {
+    provide { std.mem.Arena } { Mac.string(Mac.string_class(), std.ffi.CStr.from_str(text) ?? c"") }
+}
