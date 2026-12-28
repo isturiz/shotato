@@ -18,6 +18,7 @@ pub struct Overlay {
     priv bar: Obj
     priv label: Obj
     priv typing: Option<Typing>
+    priv escape: Option<u64>
     pub session: Session
 }
 
@@ -80,13 +81,14 @@ pub fn Overlay.open(cls: Obj, display: Display, photo: Obj, move session: Sessio
     Desk.set_border_width(frame, 1.0)
     let label = new_layer(root, display.scale)
     let bar = new_layer(root, display.scale)
-    let o = Overlay { display, photo, window, root, back, shades, frame, marks, bar, label, typing: .None, session }
+    let o = Overlay { display, photo, window, root, back, shades, frame, marks, bar, label, typing: .None, escape: .None, session }
     o.redraw()
     Desk.commit(Desk.transaction())
     o
 }
 
-pub fn Overlay.show(o: Overlay) needs { Desk } {
+pub fn Overlay.show(mut o: Overlay) needs { Desk } {
+    o.escape = take_escape()
     Desk.show(o.window, .None)
     Desk.use_cursor(Desk.cross(Desk.cursor_class()))
 }
@@ -102,6 +104,7 @@ priv fn new_layer(root: Obj, scale: f64) -> Obj needs { Desk } {
 
 pub fn Overlay.close(mut o: Overlay) needs { Mac, Desk } {
     o.stop_typing()
+    free_escape(o.escape)
     Desk.hide(o.window, .None)
     Desk.set_contents(o.back, .None)
     Desk.release(o.window)
@@ -197,6 +200,8 @@ pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, D
     let at = Desk.place(event)
     let p = Point { x: at.x, y: o.display.area.h - at.y }
     if kind == LEFT_DOWN {
+        // Clicks don't reach AppKit, which would give the keyboard to the window that is clicked.
+        if !Desk.has_keys(o.window) { Desk.show(o.window, .None) }
         // A click beside the text ends it, and does nothing else.
         if o.typing.is_some() {
             o.stop_typing()
@@ -216,12 +221,20 @@ pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, D
     .None
 }
 
+/// Ends the text that is being typed, or else the capture.
+pub fn Overlay.cancel(mut o: Overlay) -> Action needs { Desk } {
+    if o.typing.is_none() { return .Close }
+    o.stop_typing()
+    .Redraw
+}
+
 priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Action> needs { Mac, Desk } {
     let code = Desk.key_code(event)
     let command = (Desk.flags(event) & COMMAND) != 0
+    if code == ESCAPE { return .Some(o.cancel()) }
     if o.typing.is_some() {
         // Shift and Return go on in a new line.
-        if code == ESCAPE || code == ENTER || (code == RETURN && !shift) {
+        if code == ENTER || (code == RETURN && !shift) {
             o.stop_typing()
             return .Some(.Redraw)
         }
@@ -238,7 +251,6 @@ priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Acti
         let ready = o.session.is_ready()
         return .Some(if key == "c" && ready { .Copy } else if key == "s" && ready { .Save } else if key == "t" && ready { .Read } else if key == "w" || key == "." { .Close } else { .Redraw })
     }
-    if code == ESCAPE { return .Some(.Close) }
     if code == RETURN || code == ENTER { return .Some(if o.session.is_ready() { .Copy } else { .Redraw }) }
     .Some(o.session.key(key) ?? .Redraw)
 }

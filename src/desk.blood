@@ -50,6 +50,7 @@ pub extern service Desk {
     fn hot_key_target() -> Obj = "GetEventDispatcherTarget"
     fn hear(target: Obj, f: std.ffi.CFn<fn(u64, Obj, u64) -> i32>, n: u64, @ptr kinds: [EventKind], data: u64, out: u64) -> i32 = "InstallEventHandler"
     fn add_hot_key(code: u32, flags: u32, move id: HotKey, target: Obj, options: u32, mut out: u64) -> i32 = "RegisterEventHotKey"
+    fn drop_hot_key(key: u64) -> i32 = "UnregisterEventHotKey"
     fn hot_key_of(e: Obj, name: u32, kind: u32, actual: u64, size: u64, got: u64, mut out: HotKey) -> i32 = "GetEventParameter"
     fn beep() = "NSBeep"
 
@@ -58,6 +59,7 @@ pub extern service Desk {
     @objc("new") fn make(cls: Obj) -> Obj
     @objc("release") fn release(o: Obj)
     @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move area: Rect, style: u64, backing: u64, later: bool) -> Obj
+    @objc("setFrame:display:") fn set_window_frame(w: Obj, move f: Rect, now: bool)
     @objc("setLevel:") fn set_level(w: Obj, level: i64)
     @objc("setCollectionBehavior:") fn set_behavior(w: Obj, flags: u64)
     @objc("setReleasedWhenClosed:") fn set_released(w: Obj, on: bool)
@@ -68,6 +70,7 @@ pub extern service Desk {
     @objc("contentView") fn content(w: Obj) -> Obj
     @objc("makeKeyAndOrderFront:") fn show(w: Obj, sender: Option<Obj>)
     @objc("makeFirstResponder:") fn focus(w: Obj, view: Option<Obj>) -> bool
+    @objc("isKeyWindow") fn has_keys(w: Obj) -> bool
     @objc("orderOut:") fn hide(w: Obj, sender: Option<Obj>)
     @objc("setWantsLayer:") fn use_layers(v: Obj, on: bool)
     @objc("layer") fn layer(v: Obj) -> Obj
@@ -156,11 +159,11 @@ pub const OWN_EVENT: u64 = 15
 priv const OWN_SUBTYPE: i16 = 77
 
 @derive(Copy, Eq, Show)
-pub enum Command { Capture, Words, Quit }
+pub enum Command { Capture, Words, Quit, Cancel }
 
-pub const COMMANDS: [Command; 3] = [.Capture, .Words, .Quit]
+pub const COMMANDS: [Command; 4] = [.Capture, .Words, .Quit, .Cancel]
 
-pub fn Command.number(c: Command) -> i64 { match c { .Capture => 1, .Words => 2, .Quit => 3 } }
+pub fn Command.number(c: Command) -> i64 { match c { .Capture => 1, .Words => 2, .Quit => 3, .Cancel => 4 } }
 
 pub fn Command.from_number(n: i64) -> Option<Command> {
     for c in COMMANDS { if c.number() == n { return .Some(c) } }
@@ -212,6 +215,15 @@ pub fn add_shortcut(code: u32, c: Command) -> bool needs { Desk } {
     let key: u64 = 0
     Desk.add_hot_key(code, SHIFT_OPTION, HotKey { owner: OWNER, id: c.number().to_u32() }, Desk.hot_key_target(), 0, mut key) == 0
 }
+
+/// Escape cancels, whichever window has the keyboard: macOS may give it to a question of its own that a capture covers. It's taken only until `free_escape`.
+pub fn take_escape() -> Option<u64> needs { Desk } {
+    let key: u64 = 0
+    let id = HotKey { owner: OWNER, id: Command.Cancel.number().to_u32() }
+    if Desk.add_hot_key(53, 0, id, Desk.hot_key_target(), 0, mut key) == 0 { .Some(key) } else { .None }
+}
+
+pub fn free_escape(key: Option<u64>) needs { Desk } { if key is .Some(k) { let _ = Desk.drop_hot_key(k) } }
 
 pub fn hear_shortcuts() -> bool needs { Desk } {
     Desk.hear(Desk.hot_key_target(), Desk.hot_key_pressed(), 1, [EventKind { family: KEYBOARD, kind: HOT_KEY_PRESSED }], 0, 0) == 0

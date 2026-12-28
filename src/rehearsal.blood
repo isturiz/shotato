@@ -10,6 +10,9 @@ extern service Stage {
     @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
     fn key(cls: shotato.Obj, kind: u64, move at: shotato.Point, flags: u64, time: f64, window: i64, context: Option<shotato.Obj>, text: shotato.Obj, plain: shotato.Obj, again: bool, code: u16) -> Option<shotato.Obj>
     @objc("windowNumber") fn number(w: shotato.Obj) -> i64
+    @objc("isActive") fn is_active(app: shotato.Obj) -> bool
+    fn press(source: u64, code: u16, down: bool) -> shotato.Obj = "CGEventCreateKeyboardEvent"
+    fn put_in(place: u32, e: shotato.Obj) = "CGEventPost"
     @objc("firstResponder") fn focused(w: shotato.Obj) -> shotato.Obj
     fn new_event(place: u64, family: u32, kind: u32, time: f64, flags: u32, mut out: u64) -> i32 = "CreateEvent"
     fn set_key(e: u64, name: u32, kind: u32, size: u64, id: Shortcut) -> i32 = "SetEventParameter"
@@ -66,9 +69,39 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()
-        if args.len() > 0 && args[0] == "--camera" { camera() } else { rehearse() }
+        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() }
     } }
     if wrong == 0 { 0 } else { 1 }
+}
+
+/// Shows a small overlay for a moment, presses F19 as a keyboard does, and says whether it arrives. The terminal needs the permission for Accessibility.
+fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let area = shotato.Rect { x: 0.0, y: 0.0, w: 320.0, h: 200.0 }
+    let .Some(paper) = shotato.Canvas.open(area, 2.0, .None) else { return 1 }
+    defer paper.close()
+    paper.fill(area, 0.0, shotato.PAINTS[1], 1.0)
+    let .Some(photo) = paper.picture() else { return 1 }
+    let _ = shotato.Desk.set_policy(shotato.app(), 1)
+    shotato.Desk.finish_launching(shotato.app())
+    let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(shotato.Screens.screens(shotato.Screens.screen_class()), 0) }
+    let o = shotato.Overlay.open(shotato.make_window_class(), display, photo, shotato.Session.start(shotato.Size { w: area.w, h: area.h }, [], at(0.0, 0.0), .Picture))
+    shotato.Desk.set_window_frame(o.window, shotato.Rect { x: 40.0, y: 40.0, w: area.w, h: area.h }, true)
+    o.show()
+    let before = shotato.Desk.has_keys(o.window)
+    let got = false
+    for turn in 0..40 {
+        if turn == 10 { for down in [true, false] {
+            let e = Stage.press(0, 80, down)
+            Stage.put_in(0, e)
+            shotato.Mac.release_cf(e)
+        } }
+        let .Some(e) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 0.05), shotato.ns("kCFRunLoopDefaultMode"), true) else { continue }
+        if shotato.Desk.kind(e) == 10 { got = shotato.Desk.key_code(e) == 80 }
+        shotato.Desk.send(shotato.app(), e)
+    }
+    std.sys.Stdio.eprintln("has the keys: at first $before, later ${shotato.Desk.has_keys(o.window)}; app active: ${Stage.is_active(shotato.app())}")
+    o.close()
+    expect(got, "a key gets to the overlay")
 }
 
 fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
@@ -137,6 +170,9 @@ fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     wrong += expect(key(mut o, "\r", 36) == .Some(.Copy), "Return copies")
     wrong += expect(key(mut o, "s", 0, COMMAND) == .Some(.Save), "Command S saves")
     wrong += expect(key(mut o, "", 53) == .Some(.Close), "Escape closes")
+    let _ = key(mut o, "t")
+    let _ = mouse(mut o, DOWN, at(420.0, 360.0))
+    wrong += expect(o.cancel() == .Redraw && o.cancel() == .Close, "Escape ends a text first, and then the capture")
 
     if o.finish() is .Some(done) {
         defer shotato.Mac.release_cf(done)
