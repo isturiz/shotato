@@ -4,7 +4,7 @@ priv fn at(x: f64, y: f64) -> Point { Point { x, y } }
 
 /// A screen of 1000 by 800 with a small window in front of a large one.
 priv fn begin() -> Session {
-    Session.start(Size { w: 1000.0, h: 800.0 }, [Rect { x: 100.0, y: 100.0, w: 200.0, h: 200.0 }, Rect { x: 50.0, y: 50.0, w: 600.0, h: 900.0 }], at(0.0, 0.0))
+    Session.start(Size { w: 1000.0, h: 800.0 }, [Rect { x: 100.0, y: 100.0, w: 200.0, h: 200.0 }, Rect { x: 50.0, y: 50.0, w: 600.0, h: 900.0 }], at(0.0, 0.0), .Picture)
 }
 
 priv fn drag(mut s: Session, from: Point, to: Point, straight: bool = false) {
@@ -162,4 +162,15 @@ test "hiding has a color of its own" {
     assert s.color() == WHITE
     let _ = s.key("a")
     assert s.color() == PAINTS[3]
+}
+
+test "a capture for its words ends with the selection" {
+    let s = begin()
+    s.purpose = .Words
+    assert s.press(at(200.0, 200.0)) == .Redraw
+    assert s.move_to(at(400.0, 300.0), false) == .Redraw
+    assert s.release(at(400.0, 300.0)) == .Read
+    s = begin()
+    s.purpose = .Words
+    assert s.key("f") == .Some(.Read)
 }

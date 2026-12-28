@@ -1,0 +1,253 @@
+/// The window that covers a display during a capture: the frozen screen below, and layers for what changes on top of it.
+namespace shotato
+
+/// Text that is being typed.
+@derive(Copy)
+priv struct Typing { view: Obj, at: Point }
+
+pub struct Overlay {
+    priv display: Display
+    priv photo: Obj
+    pub window: Obj
+    pub root: Obj
+    priv back: Obj
+    /// Dark layers above, below, left and right of the selection.
+    priv shades: [Obj; 4]
+    priv frame: Obj
+    priv marks: Obj
+    priv bar: Obj
+    priv label: Obj
+    priv typing: Option<Typing>
+    pub session: Session
+}
+
+/// Above the menu bar and the Dock.
+priv const LEVEL: i64 = 1000
+/// Without a title, and without taking the place of the app in front.
+priv const STYLE: u64 = 128
+/// On all spaces, still during Mission Control, not in the cycle of windows, and over full screen apps.
+priv const BEHAVIOR: u64 = 1 | 16 | 64 | 256
+
+priv const LEFT_DOWN: u64 = 1
+priv const LEFT_UP: u64 = 2
+priv const RIGHT_DOWN: u64 = 3
+priv const MOVED: u64 = 5
+priv const DRAGGED: u64 = 6
+priv const KEY_DOWN: u64 = 10
+priv const SHIFT: u64 = 0x20000
+priv const COMMAND: u64 = 0x100000
+priv const RETURN: u16 = 36
+priv const ENTER: u16 = 76
+priv const ESCAPE: u16 = 53
+
+/// A window without a title doesn't take keys, unless its class says so. To be called once.
+pub fn make_window_class() -> Obj needs { Desk } {
+    let .Some(cls) = Desk.new_class(Desk.panel_class(), c"ShotatoOverlay", 0) else { return Desk.panel_class() }
+    let _ = Desk.add_answer(cls, Desk.selector(c"canBecomeKeyWindow"), Desk.takes_keys(), c"B@:")
+    Desk.finish_class(cls)
+    cls
+}
+
+/// Prepares the window that covers `display` with its `photo`, which the overlay releases at the end. `show` brings it to the front.
+pub fn Overlay.open(cls: Obj, display: Display, photo: Obj, move session: Session) -> Overlay needs { Mac, Screens, Desk, std.Unsafe } {
+    // AppKit counts from the bottom left, `display.area` from the top left. The screen has its own frame for that.
+    let window = Desk.init_window(Desk.alloc(cls), Screens.frame(display.screen), STYLE, 2, false)
+    Desk.set_released(window, false)
+    Desk.set_level(window, LEVEL)
+    Desk.set_behavior(window, BEHAVIOR)
+    Desk.set_animation(window, 2)
+    Desk.set_has_shadow(window, false)
+    Desk.set_hides(window, false)
+    Desk.set_moves(window, true)
+    let view = Desk.content(window)
+    Desk.use_layers(view, true)
+    let root = Desk.layer(view)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    // The layer of a view belongs to AppKit, which may empty it, so the photo has one of its own.
+    let back = new_layer(root, display.scale)
+    Desk.set_frame(back, Rect { x: 0.0, y: 0.0, w: display.area.w, h: display.area.h })
+    Desk.set_contents(back, .Some(photo))
+    let shades = [new_layer(root, display.scale), new_layer(root, display.scale), new_layer(root, display.scale), new_layer(root, display.scale)]
+    let dark = Mac.srgb(0.0, 0.0, 0.0, 0.45)
+    defer Mac.release_cf(dark)
+    for s in shades { Desk.set_fill(s, dark) }
+    let marks = new_layer(root, display.scale)
+    let frame = new_layer(root, display.scale)
+    let white = Mac.srgb(1.0, 1.0, 1.0, 0.95)
+    defer Mac.release_cf(white)
+    Desk.set_border(frame, white)
+    Desk.set_border_width(frame, 1.0)
+    let label = new_layer(root, display.scale)
+    let bar = new_layer(root, display.scale)
+    let o = Overlay { display, photo, window, root, back, shades, frame, marks, bar, label, typing: .None, session }
+    o.redraw()
+    Desk.commit(Desk.transaction())
+    o
+}
+
+pub fn Overlay.show(o: Overlay) needs { Desk } {
+    Desk.show(o.window, .None)
+    Desk.use_cursor(Desk.cross(Desk.cursor_class()))
+}
+
+priv fn new_layer(root: Obj, scale: f64) -> Obj needs { Desk } {
+    let l = Desk.make(Desk.layer_class())
+    Desk.set_contents_scale(l, scale)
+    // The layer above keeps it, so ours isn't needed.
+    Desk.add_layer(root, l)
+    Desk.release(l)
+    l
+}
+
+pub fn Overlay.close(mut o: Overlay) needs { Mac, Desk } {
+    o.stop_typing()
+    Desk.hide(o.window, .None)
+    Desk.set_contents(o.back, .None)
+    Desk.release(o.window)
+    Mac.release_cf(o.photo)
+    Desk.use_cursor(Desk.arrow(Desk.cursor_class()))
+}
+
+/// A place on the display for a layer, which counts from the bottom.
+priv fn Overlay.flip(o: Overlay, r: Rect) -> Rect { Rect { y: o.display.area.h - r.bottom(), ..r } }
+
+priv fn Overlay.put(o: Overlay, layer: Obj, r: Rect) needs { Desk } {
+    Desk.set_hidden(layer, r.is_empty())
+    if !r.is_empty() { Desk.set_frame(layer, o.flip(r)) }
+}
+
+/// Fills a layer at `area` with what `draw` draws there.
+priv fn Overlay.paint(o: Overlay, layer: Obj, area: Rect, draw: (Canvas) -> ()) needs { Mac, Desk, std.Unsafe } {
+    o.put(layer, area)
+    let .Some(c) = Canvas.open(area, o.display.scale, .None) else { return }
+    defer c.close()
+    draw(c)
+    let .Some(picture) = c.picture() else { return }
+    Desk.set_contents(layer, .Some(picture))
+    Mac.release_cf(picture)
+}
+
+/// Shows the session as it is now.
+pub fn Overlay.redraw(o: Overlay) needs { Mac, Desk, std.Unsafe } {
+    let s = o.session
+    let scale = o.display.scale
+    let area = s.area().to_pixels(scale).intersect(s.screen)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    defer Desk.commit(Desk.transaction())
+    o.put(o.shades[0], Rect { h: area.y, ..s.screen })
+    o.put(o.shades[1], Rect { y: area.bottom(), h: s.screen.h - area.bottom(), ..s.screen })
+    o.put(o.shades[2], Rect { x: 0.0, y: area.y, w: area.x, h: area.h })
+    o.put(o.shades[3], Rect { x: area.right(), y: area.y, w: s.screen.w - area.right(), h: area.h })
+    o.put(o.frame, area)
+    let shown = s.shown()
+    Desk.set_hidden(o.marks, shown.is_empty())
+    if !shown.is_empty() { o.paint(o.marks, area) { c => c.marks(shown) } }
+
+    let words = size_label(area, scale)
+    let look = digits_ink(12.0, 0.23, WHITE)
+    let size = look.measure(words)
+    let above = Rect { x: area.x, y: area.y - 28.0, w: (size.w + 16.0).ceil(), h: 22.0 }
+    // At the top of the screen it goes inside of the selection.
+    let place = if above.y < 0.0 { above.offset(8.0, 36.0) } else { above }
+    o.paint(o.label, place.keep_in(s.screen)) { c =>
+        let at = place.keep_in(s.screen)
+        c.fill(at, 6.0, BLACK, 0.75)
+        c.text(words, Point { x: at.x + 8.0, y: at.y + (22.0 - size.h) / 2.0 }, look)
+    }
+    if s.is_ready() { o.paint(o.bar, s.bar()) { c => c.bar(s) } } else { Desk.set_hidden(o.bar, true) }
+}
+
+/// Starts to type at `at`, in a field of macOS: accents, other scripts and pasting work as everywhere.
+priv fn Overlay.start_typing(mut o: Overlay, at: Point) needs { Mac, Desk } {
+    let area = o.session.area()
+    let place = Rect { x: at.x, y: at.y, w: std.num.max(area.right() - at.x, 40.0), h: std.num.max(area.bottom() - at.y, 26.0) }
+    let view = Desk.init_view(Desk.alloc(Desk.editor_class()), o.flip(place))
+    let color = o.session.color()
+    let paint = Mac.color(Mac.color_class(), color.r, color.g, color.b, 1.0)
+    Desk.set_background(view, false)
+    Desk.set_rich(view, false)
+    Desk.set_font(view, Mac.font(Mac.font_class(), TEXT_SIZE, 0.3))
+    Desk.set_text_color(view, paint)
+    Desk.set_caret_color(view, paint)
+    Desk.set_inset(view, Size { w: 0.0, h: 0.0 })
+    Desk.set_padding(Desk.container(view), 0.0)
+    Desk.add_view(Desk.content(o.window), view)
+    let _ = Desk.focus(o.window, .Some(view))
+    o.typing = .Some(Typing { view, at })
+}
+
+/// Keeps what was typed as a mark.
+priv fn Overlay.stop_typing(mut o: Overlay) needs { Desk } {
+    let .Some(t) = o.typing else { return }
+    o.session.write(t.at, text_of(Desk.typed(t.view)))
+    let _ = Desk.focus(o.window, .None)
+    Desk.remove_view(t.view)
+    Desk.release(t.view)
+    o.typing = .None
+}
+
+/// Hears an event, and says what has to be done. `None` leaves it to macOS.
+pub fn Overlay.hear(mut o: Overlay, event: Obj) -> Option<Action> needs { Mac, Desk } {
+    let kind = Desk.kind(event)
+    let shift = (Desk.flags(event) & SHIFT) != 0
+    if kind == KEY_DOWN { return o.hear_key(event, shift) }
+    if Desk.window_of(event) != .Some(o.window) { return .None }
+    let at = Desk.place(event)
+    let p = Point { x: at.x, y: o.display.area.h - at.y }
+    if kind == LEFT_DOWN {
+        // A click beside the text ends it, and does nothing else.
+        if o.typing.is_some() {
+            o.stop_typing()
+            if o.session.button_at(p).is_none() { return .Some(.Redraw) }
+        }
+        let action = o.session.press(p)
+        if action is .Write { at } { o.start_typing(at) }
+        return .Some(action)
+    }
+    if kind == LEFT_UP { return .Some(o.session.release(p)) }
+    if kind == MOVED || kind == DRAGGED {
+        if o.typing.is_some() { return .None }
+        o.point(p)
+        return .Some(o.session.move_to(p, shift))
+    }
+    if kind == RIGHT_DOWN { return .Some(.Close) }
+    .None
+}
+
+priv fn Overlay.hear_key(mut o: Overlay, event: Obj, shift: bool) -> Option<Action> needs { Mac, Desk } {
+    let code = Desk.key_code(event)
+    let command = (Desk.flags(event) & COMMAND) != 0
+    if o.typing.is_some() {
+        // Shift and Return go on in a new line.
+        if code == ESCAPE || code == ENTER || (code == RETURN && !shift) {
+            o.stop_typing()
+            return .Some(.Redraw)
+        }
+        if !command { return .None }
+    }
+    let key = match Desk.key_text(event) {
+        .Some(t) => text_of(t).lower()
+        .None => ""
+    }
+    if command {
+        if o.typing.is_some() && (key == "c" || key == "v" || key == "x" || key == "a" || key == "z") { return .None }
+        o.stop_typing()
+        if key == "z" { if shift { o.session.redo() } else { o.session.undo() } }
+        let ready = o.session.is_ready()
+        return .Some(if key == "c" && ready { .Copy } else if key == "s" && ready { .Save } else if key == "t" && ready { .Read } else if key == "w" || key == "." { .Close } else { .Redraw })
+    }
+    if code == ESCAPE { return .Some(.Close) }
+    if code == RETURN || code == ENTER { return .Some(if o.session.is_ready() { .Copy } else { .Redraw }) }
+    .Some(o.session.key(key) ?? .Redraw)
+}
+
+/// The cursor for this place: an arrow over the bar, a cross to select and draw.
+priv fn Overlay.point(o: Overlay, p: Point) needs { Desk } {
+    let cls = Desk.cursor_class()
+    Desk.use_cursor(if o.session.is_ready() && o.session.bar().contains(p) { Desk.arrow(cls) } else { Desk.cross(cls) })
+}
+
+/// The finished picture. Whoever asks releases it.
+pub fn Overlay.finish(o: Overlay) -> Option<Obj> needs { Mac, std.Unsafe } { finish(o.photo, o.session, o.display.scale) }

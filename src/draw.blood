@@ -48,6 +48,15 @@ pub fn Canvas.image(c: Canvas, picture: Obj, area: Rect) needs { Mac } {
     Mac.draw_picture(c.context, area, picture)
 }
 
+/// Draws layers of Core Animation, with all that is in them, as they would be on the screen.
+pub fn Canvas.layers(c: Canvas, root: Obj, area: Rect) needs { Mac } {
+    Mac.keep_state(c.context)
+    defer Mac.restore_state(c.context)
+    Mac.shift(c.context, 0.0, area.h)
+    Mac.stretch(c.context, 1.0, -1.0)
+    Mac.draw_layers(root, c.context)
+}
+
 priv fn Canvas.paint(c: Canvas, color: Color, alpha: f64) needs { Mac } {
     let made = Mac.srgb(color.r, color.g, color.b, alpha)
     defer Mac.release_cf(made)
@@ -93,6 +102,23 @@ pub fn Canvas.ring(c: Canvas, center: Point, radius: f64, width: f64, color: Col
     Mac.line_oval(c.context, Rect { x: center.x - radius, y: center.y - radius, w: radius * 2.0, h: radius * 2.0 })
 }
 
+pub fn Canvas.polygon(c: Canvas, points: Vec<Point>, color: Color, alpha: f64) needs { Mac } {
+    if points.is_empty() { return }
+    c.paint(color, alpha)
+    Mac.add_lines(c.context, points, points.len())
+    Mac.close_path(c.context)
+    Mac.fill_path(c.context)
+}
+
+/// Makes a round hole in what is drawn.
+pub fn Canvas.erase_dot(c: Canvas, center: Point, radius: f64) needs { Mac } {
+    Mac.keep_state(c.context)
+    defer Mac.restore_state(c.context)
+    // 23 is kCGBlendModeDestinationOut: what is drawn now takes away.
+    Mac.blend(c.context, 23)
+    c.dot(center, radius, BLACK, 1.0)
+}
+
 /// How text looks: its font and color.
 @derive(Copy)
 pub struct Ink { priv look: Obj }
@@ -126,7 +152,7 @@ pub fn Canvas.text(c: Canvas, text: str, at: Point, i: Ink) needs { Mac } {
 pub fn Canvas.symbol(c: Canvas, name: str, center: Point, size: f64, color: Color, alpha: f64) needs { Mac } {
     let .Some(plain) = Mac.symbol(Mac.image_class(), ns(name), .None) else { return }
     let cls = Mac.symbol_look_class()
-    let look = Mac.both_looks(Mac.symbol_look(cls, size, 0.23), Mac.symbol_color(cls, Mac.color(Mac.color_class(), color.r, color.g, color.b, 1.0)))
+    let look = Mac.both_looks(Mac.symbol_look(cls, size, 0.23), Mac.symbol_colors(cls, Mac.array_with(Mac.array_class(), Mac.color(Mac.color_class(), color.r, color.g, color.b, 1.0))))
     let image = Mac.with_look(plain, look) ?? plain
     let s = Mac.image_size(image)
     let to = Rect { x: center.x - s.w / 2.0, y: center.y - s.h / 2.0, w: s.w, h: s.h }
@@ -147,13 +173,8 @@ pub fn Canvas.marks(c: Canvas, marks: Vec<Mark>) needs { Mac, std.Unsafe } {
                 c.outline(area, 3.0, LINE, m.color, 1.0)
             }
             .Arrow { from, to } => {
-                let points = arrow_outline(from, to, LINE)
-                if points.is_empty() { continue }
                 c.lift(3.0)
-                c.paint(m.color, 1.0)
-                Mac.add_lines(c.context, points, points.len())
-                Mac.close_path(c.context)
-                Mac.fill_path(c.context)
+                c.polygon(arrow_outline(from, to, LINE), m.color, 1.0)
             }
             .Text { at, text } => {
                 c.lift(2.0)

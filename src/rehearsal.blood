@@ -1,0 +1,161 @@
+/// Goes through a capture with events like those of macOS, in a window that is never shown, and checks what comes out: `blood run shotato.rehearsal.main`. It needs a screen, but no permission, and touches neither the clipboard nor your files.
+///
+/// With `--camera` it also takes a picture of the display and says how long that took. The picture isn't kept.
+namespace shotato.rehearsal
+
+@target(os: "macos")
+extern service Stage {
+    @objc("mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:")
+    fn mouse(cls: shotato.Obj, kind: u64, move at: shotato.Point, flags: u64, time: f64, window: i64, context: Option<shotato.Obj>, number: i64, clicks: i64, pressure: f32) -> Option<shotato.Obj>
+    @objc("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:")
+    fn key(cls: shotato.Obj, kind: u64, move at: shotato.Point, flags: u64, time: f64, window: i64, context: Option<shotato.Obj>, text: shotato.Obj, plain: shotato.Obj, again: bool, code: u16) -> Option<shotato.Obj>
+    @objc("windowNumber") fn number(w: shotato.Obj) -> i64
+    @objc("firstResponder") fn focused(w: shotato.Obj) -> shotato.Obj
+    fn new_event(place: u64, family: u32, kind: u32, time: f64, flags: u32, mut out: u64) -> i32 = "CreateEvent"
+    fn set_key(e: u64, name: u32, kind: u32, size: u64, id: Shortcut) -> i32 = "SetEventParameter"
+    fn send_to(e: u64, target: shotato.Obj) -> i32 = "SendEventToEventTarget"
+    @objc("insertText:replacementRange:") fn insert(v: shotato.Obj, text: shotato.Obj, move at: Span)
+}
+
+/// What Carbon says about a shortcut: 'Shot' and the number of its command.
+@derive(Copy) @repr(C)
+struct Shortcut { owner: u32, id: u32 }
+
+@derive(Copy) @repr(C)
+struct Span { at: u64, length: u64 }
+
+const HEIGHT: f64 = 600.0
+const DOWN: u64 = 1
+const UP: u64 = 2
+const DRAGGED: u64 = 6
+const COMMAND: u64 = 0x100000
+
+bundle Rehearsing = { shotato.Everything, Stage }
+
+fn at(x: f64, y: f64) -> shotato.Point { shotato.Point { x, y } }
+
+fn mouse(mut o: shotato.Overlay, kind: u64, p: shotato.Point) -> Option<shotato.Action> needs { Rehearsing, std.Unsafe } {
+    let .Some(e) = Stage.mouse(shotato.Screens.event_class(), kind, at(p.x, HEIGHT - p.y), 0, 0.0, Stage.number(o.window), .None, 0, 1, 1.0) else { return .None }
+    let a = o.hear(e)
+    o.redraw()
+    a
+}
+
+fn drag(mut o: shotato.Overlay, from: shotato.Point, to: shotato.Point) needs { Rehearsing, std.Unsafe } {
+    let _ = mouse(mut o, DOWN, from)
+    let _ = mouse(mut o, DRAGGED, to)
+    let _ = mouse(mut o, UP, to)
+}
+
+fn key(mut o: shotato.Overlay, text: str, code: u16 = 0, flags: u64 = 0) -> Option<shotato.Action> needs { Rehearsing, std.Unsafe } {
+    let t = shotato.ns(text)
+    let .Some(e) = Stage.key(shotato.Screens.event_class(), 10, at(0.0, 0.0), flags, 0.0, Stage.number(o.window), .None, t, t, false, code) else { return .None }
+    let a = o.hear(e)
+    o.redraw()
+    a
+}
+
+fn expect(ok: bool, what: str) -> u64 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(if ok { "ok    $what" } else { "WRONG $what" })
+    if ok { 0 } else { 1 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let wrong = provide { std.Unsafe } { provide { shotato.Mac, shotato.Screens, shotato.Desk, Stage, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let pool = shotato.Mac.pool_push()
+        defer shotato.Mac.pool_pop(pool)
+        let _ = shotato.app()
+        if args.len() > 0 && args[0] == "--camera" { camera() } else { rehearse() }
+    } }
+    if wrong == 0 { 0 } else { 1 }
+}
+
+fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    if !shotato.Screens.may_capture() { return expect(false, "this terminal may record the screen") }
+    let .Some((display, _)) = shotato.pointed_display() else { return expect(false, "the pointer is on a display") }
+    // The first one also starts the service of macOS that takes them.
+    for _ in 0..3 { if shotato.photograph(display) is .Some(p) { shotato.Mac.release_cf(p) } }
+    let start = std.perf.now_ns()
+    let windows = shotato.windows_on(display)
+    let listed = std.perf.now_ns()
+    let .Some(photo) = shotato.photograph(display) else { return expect(false, "the display can be photographed") }
+    defer shotato.Mac.release_cf(photo)
+    let end = std.perf.now_ns()
+    let w = shotato.Mac.picture_width(photo)
+    let h = shotato.Mac.picture_height(photo)
+    std.sys.Stdio.eprintln("${windows.len()} windows in ${(listed - start) / 1000} us, picture of $w x $h in ${(end - listed) / 1000} us")
+    expect(w == (display.area.w * display.scale).round().to_u64() && h == (display.area.h * display.scale).round().to_u64(), "the picture has every pixel")
+}
+
+/// Pretends that a shortcut was pressed, as Carbon tells it, and waits up to a second for its command, as the main loop does.
+fn shortcut() -> bool needs { Rehearsing } {
+    if !shotato.hear_shortcuts() { return false }
+    let e: u64 = 0
+    // 'keyb', 5 for a shortcut that is pressed, then '----' and 'hkid'.
+    if Stage.new_event(0, 0x6b657962, 5, 0.0, 0, mut e) != 0 { return false }
+    if Stage.set_key(e, 0x2d2d2d2d, 0x686b6964, 8, Shortcut { owner: 0x53686f74, id: 2 }) != 0 { return false }
+    if Stage.send_to(e, shotato.Desk.hot_key_target()) != 0 { return false }
+    for _ in 0..50 {
+        let .Some(found) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 1.0), shotato.ns("kCFRunLoopDefaultMode"), true) else { return false }
+        if shotato.command_in(found) is .Some(c) { return c == .Words }
+    }
+    false
+}
+
+fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let area = shotato.Rect { x: 0.0, y: 0.0, w: 960.0, h: HEIGHT }
+    let .Some(paper) = shotato.Canvas.open(area, 2.0, .None) else { return 1 }
+    defer paper.close()
+    paper.fill(area, 0.0, shotato.WHITE, 1.0)
+    paper.text("Shotato reads this line", at(120.0, 120.0), shotato.ink(22.0, 0.0, shotato.BLACK))
+    paper.text("and hides secret 1234", at(120.0, 170.0), shotato.ink(22.0, 0.0, shotato.BLACK))
+    let .Some(photo) = paper.picture() else { return 1 }
+    let all = shotato.Screens.screens(shotato.Screens.screen_class())
+    if shotato.Screens.count(all) == 0 { return expect(false, "there is a screen") }
+    let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(all, 0) }
+    let o = shotato.Overlay.open(shotato.make_window_class(), display, photo, shotato.Session.start(shotato.Size { w: area.w, h: area.h }, [], at(0.0, 0.0), .Picture))
+    let wrong: u64 = 0
+
+    drag(mut o, at(100.0, 100.0), at(700.0, 420.0))
+    wrong += expect(o.session.area() == shotato.Rect { x: 100.0, y: 100.0, w: 600.0, h: 320.0 }, "a drag selects")
+    drag(mut o, at(500.0, 300.0), at(360.0, 150.0))
+    wrong += expect(o.session.marks.len() == 1, "a drag draws an arrow")
+    let _ = key(mut o, "b")
+    drag(mut o, at(222.0, 168.0), at(380.0, 202.0))
+    let _ = key(mut o, "t")
+    let _ = mouse(mut o, DOWN, at(420.0, 320.0))
+    Stage.insert(Stage.focused(o.window), shotato.ns("¡Ñandú, café!"), Span { at: 0, length: 0 })
+    wrong += expect(key(mut o, "a") is .None, "letters go to the text while typing")
+    let _ = key(mut o, "\r", 36)
+    wrong += expect(o.session.marks.len() == 3 && o.session.marks[2].shape == (shotato.Shape.Text { at: at(420.0, 320.0), text: "¡Ñandú, café!" }), "typed text stays, with its accents")
+    let _ = key(mut o, "z", 0, COMMAND)
+    wrong += expect(o.session.marks.len() == 2, "Command Z undoes")
+    let _ = key(mut o, "Z", 0, COMMAND | 0x20000)
+    wrong += expect(o.session.marks.len() == 3, "Shift Command Z brings it back")
+    wrong += expect(key(mut o, "c", 0, COMMAND) == .Some(.Copy), "Command C copies")
+    wrong += expect(key(mut o, "\r", 36) == .Some(.Copy), "Return copies")
+    wrong += expect(key(mut o, "s", 0, COMMAND) == .Some(.Save), "Command S saves")
+    wrong += expect(key(mut o, "", 53) == .Some(.Close), "Escape closes")
+
+    if o.finish() is .Some(done) {
+        defer shotato.Mac.release_cf(done)
+        wrong += expect(shotato.Mac.picture_width(done) == 1200 && shotato.Mac.picture_height(done) == 640, "the picture has the pixels of the selection")
+        let text = shotato.read_text(done)
+        wrong += expect(text.contains("Shotato reads this line"), "the text in the picture is read")
+        wrong += expect(!text.contains("1234") && !text.contains("secret"), "what is hidden can't be read")
+        if shotato.png(done) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/finished.png"), true) }
+    } else { wrong += expect(false, "there is a picture") }
+
+    if shotato.Canvas.open(area, 2.0, .None) is .Some(c) {
+        defer c.close()
+        c.layers(o.root, area)
+        if c.picture() is .Some(p) {
+            defer shotato.Mac.release_cf(p)
+            wrong += expect(shotato.read_text(p).contains("Shotato reads this line"), "the frozen screen is seen below the marks")
+            if shotato.png(p) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/overlay.png"), true) }
+        }
+    }
+    o.close()
+    wrong + expect(shortcut(), "a shortcut gets to the main loop")
+}

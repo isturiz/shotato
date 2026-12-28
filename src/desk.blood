@@ -1,0 +1,282 @@
+/// Windows, events, the menu bar, the clipboard and the rest of the desk around a capture.
+namespace shotato
+
+@derive(Copy) @repr(transparent)
+pub struct Selector { priv raw: u64 }
+
+@derive(Copy) @repr(C)
+priv struct HotKey { owner: u32, id: u32 }
+
+@derive(Copy) @repr(C)
+priv struct EventKind { family: u32, kind: u32 }
+
+@target(os: "macos")
+pub extern service Desk {
+    // Classes of our own
+    @objc_class("NSObject") fn object_class() -> Obj
+    @objc_class("NSPanel") fn panel_class() -> Obj
+    fn new_class(parent: Obj, name: std.ffi.CStr, extra: u64) -> Option<Obj> = "objc_allocateClassPair"
+    fn finish_class(cls: Obj) = "objc_registerClassPair"
+    fn selector(name: std.ffi.CStr) -> Selector = "sel_registerName"
+    fn add_answer(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_action(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("shotato_takes_keys") fn takes_keys() -> std.ffi.CFn<fn(Obj, Selector) -> bool>
+    @c_symbol("shotato_menu_chosen") fn menu_chosen() -> std.ffi.CFn<fn(Obj, Selector, Obj) -> ()>
+    @c_symbol("shotato_hot_key") fn hot_key_pressed() -> std.ffi.CFn<fn(u64, Obj, u64) -> i32>
+
+    // App and events
+    @objc_class("NSApplication") fn app_class() -> Obj
+    @objc("sharedApplication") fn shared_app(cls: Obj) -> Obj
+    @objc("setActivationPolicy:") fn set_policy(app: Obj, policy: i64) -> bool
+    @objc("finishLaunching") fn finish_launching(app: Obj)
+    @objc("nextEventMatchingMask:untilDate:inMode:dequeue:") fn next_event(app: Obj, mask: u64, until: Obj, mode: Obj, take: bool) -> Option<Obj>
+    @objc("sendEvent:") fn send(app: Obj, event: Obj)
+    @objc("postEvent:atStart:") fn post(app: Obj, event: Obj, first: bool)
+    @objc_class("NSDate") fn date_class() -> Obj
+    @objc("distantFuture") fn never(cls: Obj) -> Obj
+    @objc("date") fn now(cls: Obj) -> Obj
+    @objc("dateWithTimeIntervalSinceNow:") fn later(cls: Obj, seconds: f64) -> Obj
+    @objc("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:")
+    fn own_event(cls: Obj, kind: u64, move at: Point, flags: u64, time: f64, window: i64, context: Option<Obj>, subtype: i16, a: i64, b: i64) -> Obj
+    @objc("type") fn kind(e: Obj) -> u64
+    @objc("subtype") fn subtype(e: Obj) -> i16
+    @objc("data1") fn data(e: Obj) -> i64
+    @objc("window") fn window_of(e: Obj) -> Option<Obj>
+    @objc("locationInWindow") fn place(e: Obj) -> Point
+    @objc("modifierFlags") fn flags(e: Obj) -> u64
+    @objc("keyCode") fn key_code(e: Obj) -> u16
+    @objc("charactersIgnoringModifiers") fn key_text(e: Obj) -> Option<Obj>
+    @objc("UTF8String") fn utf8(s: Obj) -> Option<str>
+    fn hot_key_target() -> Obj = "GetEventDispatcherTarget"
+    fn hear(target: Obj, f: std.ffi.CFn<fn(u64, Obj, u64) -> i32>, n: u64, @ptr kinds: [EventKind], data: u64, out: u64) -> i32 = "InstallEventHandler"
+    fn add_hot_key(code: u32, flags: u32, move id: HotKey, target: Obj, options: u32, mut out: u64) -> i32 = "RegisterEventHotKey"
+    fn hot_key_of(e: Obj, name: u32, kind: u32, actual: u64, size: u64, got: u64, mut out: HotKey) -> i32 = "GetEventParameter"
+    fn beep() = "NSBeep"
+
+    // Windows and layers
+    @objc("alloc") fn alloc(cls: Obj) -> Obj
+    @objc("new") fn make(cls: Obj) -> Obj
+    @objc("release") fn release(o: Obj)
+    @objc("initWithContentRect:styleMask:backing:defer:") fn init_window(w: Obj, move area: Rect, style: u64, backing: u64, later: bool) -> Obj
+    @objc("setLevel:") fn set_level(w: Obj, level: i64)
+    @objc("setCollectionBehavior:") fn set_behavior(w: Obj, flags: u64)
+    @objc("setReleasedWhenClosed:") fn set_released(w: Obj, on: bool)
+    @objc("setAcceptsMouseMovedEvents:") fn set_moves(w: Obj, on: bool)
+    @objc("setAnimationBehavior:") fn set_animation(w: Obj, kind: i64)
+    @objc("setHasShadow:") fn set_has_shadow(w: Obj, on: bool)
+    @objc("setHidesOnDeactivate:") fn set_hides(w: Obj, on: bool)
+    @objc("contentView") fn content(w: Obj) -> Obj
+    @objc("makeKeyAndOrderFront:") fn show(w: Obj, sender: Option<Obj>)
+    @objc("makeFirstResponder:") fn focus(w: Obj, view: Option<Obj>) -> bool
+    @objc("orderOut:") fn hide(w: Obj, sender: Option<Obj>)
+    @objc("setWantsLayer:") fn use_layers(v: Obj, on: bool)
+    @objc("layer") fn layer(v: Obj) -> Obj
+    @objc_class("CALayer") fn layer_class() -> Obj
+    @objc("addSublayer:") fn add_layer(l: Obj, below: Obj)
+    @objc("setFrame:") fn set_frame(o: Obj, move f: Rect)
+    @objc("setContents:") fn set_contents(l: Obj, picture: Option<Obj>)
+    @objc("setContentsScale:") fn set_contents_scale(l: Obj, scale: f64)
+    @objc("setBackgroundColor:") fn set_fill(l: Obj, color: Obj)
+    @objc("setBorderColor:") fn set_border(l: Obj, color: Obj)
+    @objc("setBorderWidth:") fn set_border_width(l: Obj, w: f64)
+    @objc("setHidden:") fn set_hidden(l: Obj, on: bool)
+    @objc_class("CATransaction") fn transaction() -> Obj
+    @objc("begin") fn begin(cls: Obj)
+    @objc("commit") fn commit(cls: Obj)
+    @objc("setDisableActions:") fn without_animation(cls: Obj, on: bool)
+    @objc_class("NSCursor") fn cursor_class() -> Obj
+    @objc("crosshairCursor") fn cross(cls: Obj) -> Obj
+    @objc("arrowCursor") fn arrow(cls: Obj) -> Obj
+    @objc("set") fn use_cursor(c: Obj)
+
+    // The field to type in
+    @objc_class("NSTextView") fn editor_class() -> Obj
+    @objc("initWithFrame:") fn init_view(v: Obj, move f: Rect) -> Obj
+    @objc("setDrawsBackground:") fn set_background(v: Obj, on: bool)
+    @objc("setRichText:") fn set_rich(v: Obj, on: bool)
+    @objc("setFont:") fn set_font(v: Obj, font: Obj)
+    @objc("setTextColor:") fn set_text_color(v: Obj, color: Obj)
+    @objc("setInsertionPointColor:") fn set_caret_color(v: Obj, color: Obj)
+    @objc("setTextContainerInset:") fn set_inset(v: Obj, move by: Size)
+    @objc("textContainer") fn container(v: Obj) -> Obj
+    @objc("setLineFragmentPadding:") fn set_padding(c: Obj, by: f64)
+    @objc("addSubview:") fn add_view(v: Obj, below: Obj)
+    @objc("removeFromSuperview") fn remove_view(v: Obj)
+    @objc("string") fn typed(v: Obj) -> Obj
+
+    // Menu bar
+    @objc_class("NSStatusBar") fn bar_class() -> Obj
+    @objc("systemStatusBar") fn system_bar(cls: Obj) -> Obj
+    @objc("statusItemWithLength:") fn new_item(bar: Obj, length: f64) -> Obj
+    @objc("button") fn item_button(item: Obj) -> Option<Obj>
+    @objc("setImage:") fn set_image(b: Obj, i: Obj)
+    @objc("setToolTip:") fn set_tip(b: Obj, text: Obj)
+    @objc("initWithCGImage:size:") fn image_from(i: Obj, picture: Obj, move size: Size) -> Obj
+    @objc("setTemplate:") fn set_template(i: Obj, on: bool)
+    @objc("retain") fn retain(o: Obj) -> Obj
+    @objc_class("NSMenu") fn menu_class() -> Obj
+    @objc_class("NSMenuItem") fn line_class() -> Obj
+    @objc("initWithTitle:action:keyEquivalent:") fn init_line(l: Obj, title: Obj, action: Selector, key: Obj) -> Obj
+    @objc("separatorItem") fn separator(cls: Obj) -> Obj
+    @objc("setTarget:") fn set_target(l: Obj, to: Obj)
+    @objc("setTag:") fn set_tag(l: Obj, tag: i64)
+    @objc("tag") fn tag(l: Obj) -> i64
+    @objc("setKeyEquivalentModifierMask:") fn set_line_flags(l: Obj, flags: u64)
+    @objc("addItem:") fn add_line(m: Obj, l: Obj)
+    @objc("setMenu:") fn set_menu(item: Obj, m: Obj)
+
+    // Clipboard and files
+    @objc_class("NSPasteboard") fn board_class() -> Obj
+    @objc("generalPasteboard") fn board(cls: Obj) -> Obj
+    @objc("clearContents") fn clear_board(b: Obj) -> i64
+    @objc("setData:forType:") fn put_data(b: Obj, data: Obj, kind: Obj) -> bool
+    @objc("setString:forType:") fn put_text(b: Obj, text: Obj, kind: Obj) -> bool
+    @objc_class("NSUserDefaults") fn defaults_class() -> Obj
+    @objc("initWithSuiteName:") fn defaults_of(d: Obj, name: Obj) -> Option<Obj>
+    @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
+    @objc("stringByExpandingTildeInPath") fn full_path(s: Obj) -> Obj
+    @objc_class("NSDateFormatter") fn date_format_class() -> Obj
+    @objc("setDateFormat:") fn set_date_format(f: Obj, how: Obj)
+    @objc("stringFromDate:") fn date_text(f: Obj, date: Obj) -> Obj
+    @objc_class("NSLocale") fn locale_class() -> Obj
+    @objc("preferredLanguages") fn languages(cls: Obj) -> Obj
+
+    // Reading text
+    @objc_class("VNImageRequestHandler") fn reader_class() -> Obj
+    @objc("initWithCGImage:options:") fn init_reader(r: Obj, picture: Obj, options: Obj) -> Obj
+    @objc_class("VNRecognizeTextRequest") fn words_class() -> Obj
+    @objc("setAutomaticallyDetectsLanguage:") fn guess_language(r: Obj, on: bool)
+    @objc("performRequests:error:") fn perform(r: Obj, requests: Obj, error: u64) -> bool
+    @objc("results") fn results(r: Obj) -> Option<Obj>
+    @objc("topCandidates:") fn best(o: Obj, n: u64) -> Obj
+}
+
+/// What macOS tells the main loop through an event of our own, with a `Command` in its data.
+pub const OWN_EVENT: u64 = 15
+priv const OWN_SUBTYPE: i16 = 77
+
+@derive(Copy, Eq, Show)
+pub enum Command { Capture, Words, Quit }
+
+pub const COMMANDS: [Command; 3] = [.Capture, .Words, .Quit]
+
+pub fn Command.number(c: Command) -> i64 { match c { .Capture => 1, .Words => 2, .Quit => 3 } }
+
+pub fn Command.from_number(n: i64) -> Option<Command> {
+    for c in COMMANDS { if c.number() == n { return .Some(c) } }
+    .None
+}
+
+/// The commands that come from menus and shortcuts go through the queue of events, so that all state stays in the main loop.
+pub fn tell(n: i64) needs { Mac, Screens, Desk } {
+    Desk.post(app(), Desk.own_event(Screens.event_class(), OWN_EVENT, Point { x: 0.0, y: 0.0 }, 0, 0.0, 0, .None, OWN_SUBTYPE, n, 0), false)
+}
+
+/// The command in an event, if it's one of ours.
+pub fn command_in(event: Obj) -> Option<Command> needs { Desk } {
+    if Desk.kind(event) != OWN_EVENT || Desk.subtype(event) != OWN_SUBTYPE { return .None }
+    Command.from_number(Desk.data(event))
+}
+
+@c_fn("shotato_menu_chosen")
+pub fn on_menu_chosen(_this: Obj, _s: Selector, line: Obj) { provide { Mac, Screens, Desk } { tell(Desk.tag(line)) } }
+
+@c_fn("shotato_takes_keys")
+pub fn on_takes_keys(_this: Obj, _s: Selector) -> bool { true }
+
+/// '----' and 'hkid': the parameter of an event that says which shortcut it was.
+priv const DIRECT: u32 = 0x2d2d2d2d
+priv const HOT_KEY_ID: u32 = 0x686b6964
+/// 'keyb', and its event for a shortcut that is pressed.
+priv const KEYBOARD: u32 = 0x6b657962
+priv const HOT_KEY_PRESSED: u32 = 5
+/// 'Shot'.
+priv const OWNER: u32 = 0x53686f74
+
+@c_fn("shotato_hot_key")
+pub fn on_hot_key(_next: u64, event: Obj, _data: u64) -> i32 {
+    provide { Mac, Screens, Desk } {
+        let key = HotKey { owner: 0, id: 0 }
+        if Desk.hot_key_of(event, DIRECT, HOT_KEY_ID, 0, 8, 0, mut key) == 0 && key.owner == OWNER { tell(key.id.to_i64()) }
+    }
+    0
+}
+
+pub fn app() -> Obj needs { Desk } { Desk.shared_app(Desk.app_class()) }
+
+/// Shift and Option, as Carbon counts them.
+priv const SHIFT_OPTION: u32 = 0x0200 | 0x0800
+
+/// Makes ⌥⇧ with the key `code` give `c` from any app. Says `false` when another app has it.
+pub fn add_shortcut(code: u32, c: Command) -> bool needs { Desk } {
+    let key: u64 = 0
+    Desk.add_hot_key(code, SHIFT_OPTION, HotKey { owner: OWNER, id: c.number().to_u32() }, Desk.hot_key_target(), 0, mut key) == 0
+}
+
+pub fn hear_shortcuts() -> bool needs { Desk } {
+    Desk.hear(Desk.hot_key_target(), Desk.hot_key_pressed(), 1, [EventKind { family: KEYBOARD, kind: HOT_KEY_PRESSED }], 0, 0) == 0
+}
+
+/// Whether macOS speaks Spanish. If not, Shotato speaks English.
+pub fn in_spanish() -> bool needs { Mac, Screens, Desk } {
+    let list = Desk.languages(Desk.locale_class())
+    Screens.count(list) > 0 && text_of(Screens.at(list, 0)).starts_with("es")
+}
+
+/// Text from macOS.
+pub fn text_of(s: Obj) -> str needs { Desk } {
+    match Desk.utf8(s) {
+        .Some(t) => t.clone()
+        .None => ""
+    }
+}
+
+pub fn copy_picture(picture: Obj) -> bool needs { Mac, Desk } {
+    let .Some(data) = png(picture) else { return false }
+    let board = Desk.board(Desk.board_class())
+    let _ = Desk.clear_board(board)
+    Desk.put_data(board, data, ns("public.png"))
+}
+
+pub fn copy_text(text: str) -> bool needs { Mac, Desk } {
+    let board = Desk.board(Desk.board_class())
+    let _ = Desk.clear_board(board)
+    Desk.put_text(board, ns(text), ns("public.utf8-plain-text"))
+}
+
+/// The folder where macOS puts its own screenshots: what the user chose for it, or the desktop.
+priv fn folder() -> str needs { Mac, Desk } {
+    if Desk.defaults_of(Desk.alloc(Desk.defaults_class()), ns("com.apple.screencapture")) is .Some(d) {
+        defer Desk.release(d)
+        if Desk.setting(d, ns("location")) is .Some(path) { return text_of(Desk.full_path(path)) }
+    }
+    text_of(Desk.full_path(ns("~/Desktop")))
+}
+
+/// Saves a picture under a name with the date and the time. Gives its path, or `None` when it can't be written.
+pub fn save_picture(picture: Obj) -> Option<str> needs { Mac, Desk } {
+    let .Some(data) = png(picture) else { return .None }
+    let format = Desk.make(Desk.date_format_class())
+    defer Desk.release(format)
+    // With milliseconds, two pictures never get the same name.
+    Desk.set_date_format(format, ns("yyyy-MM-dd HH.mm.ss.SSS"))
+    let path = "${folder()}/Shotato ${text_of(Desk.date_text(format, Desk.now(Desk.date_class())))}.png"
+    if Mac.write_data(data, ns(path), true) { .Some(path) } else { .None }
+}
+
+/// The text in a picture, a line for each that macOS finds. All of it happens on this Mac.
+pub fn read_text(picture: Obj) -> str needs { Mac, Screens, Desk } {
+    let request = Desk.make(Desk.words_class())
+    defer Desk.release(request)
+    Desk.guess_language(request, true)
+    let reader = Desk.init_reader(Desk.alloc(Desk.reader_class()), picture, Mac.dictionary(Mac.dictionary_class()))
+    defer Desk.release(reader)
+    if !Desk.perform(reader, Mac.array_with(Mac.array_class(), request), 0) { return "" }
+    let .Some(found) = Desk.results(request) else { return "" }
+    let lines: Vec<str> = []
+    for i in 0..Screens.count(found) {
+        let best = Desk.best(Screens.at(found, i), 1)
+        if Screens.count(best) > 0 { lines.push(text_of(Desk.typed(Screens.at(best, 0)))) }
+    }
+    std.text.join(lines, "\n")
+}

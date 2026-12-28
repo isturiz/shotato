@@ -1,0 +1,77 @@
+/// The potato.
+namespace shotato
+
+/// The outline of a potato around `center`, `size` wide: an oval with a few dents.
+pub fn potato_outline(center: Point, size: f64) -> Vec<Point> {
+    let turn: f64 = 6.283185307179586
+    let tilt: f64 = -0.42
+    let out: Vec<Point> = []
+    for i in 0..96 {
+        let a = i.to_f64() / 96.0 * turn
+        let dent = 1.0 + 0.045 * (a * 2.0 + 0.6).sin() + 0.035 * (a * 3.0 + 2.1).sin() + 0.012 * (a * 5.0).sin()
+        let x = a.cos() * 0.5 * dent
+        let y = a.sin() * 0.36 * dent
+        out.push(center.offset((x * tilt.cos() - y * tilt.sin()) * size, (x * tilt.sin() + y * tilt.cos()) * size))
+    }
+    out
+}
+
+/// Its eyes, as places from the center and radii, for a potato that is 1 wide.
+pub const EYES: [(f64, f64, f64); 5] = [(-0.2, 0.02, 0.034), (0.02, -0.14, 0.028), (0.13, 0.06, 0.036), (-0.06, 0.17, 0.026), (0.27, -0.14, 0.026)]
+
+/// A potato in one color with holes for eyes, as macOS wants icons in the menu bar.
+pub fn menu_icon() -> Option<Obj> needs { Mac, Desk, std.Unsafe } {
+    let area = Rect { x: 0.0, y: 0.0, w: 20.0, h: 18.0 }
+    let .Some(c) = Canvas.open(area, 2.0, .None) else { return .None }
+    defer c.close()
+    c.polygon(potato_outline(area.center(), 19.0), BLACK, 1.0)
+    for (x, y, r) in EYES { c.erase_dot(area.center().offset(x * 19.0, y * 19.0), r * 19.0 * 1.35) }
+    let .Some(picture) = c.picture() else { return .None }
+    defer Mac.release_cf(picture)
+    let image = Desk.image_from(Desk.alloc(Mac.image_class()), picture, Size { w: area.w, h: area.h })
+    Desk.set_template(image, true)
+    .Some(image)
+}
+
+priv const SKIN: Color = Color { r: 0.85, g: 0.62, b: 0.33 }
+priv const SHADE: Color = Color { r: 0.72, g: 0.49, b: 0.24 }
+priv const EYE: Color = Color { r: 0.48, g: 0.3, b: 0.14 }
+priv const PLATE: Color = Color { r: 0.98, g: 0.93, b: 0.82 }
+
+/// The icon of the app, `side` pixels wide: a potato between the corners of a camera's finder. Whoever asks releases it.
+pub fn app_icon(side: f64) -> Option<Obj> needs { Mac, std.Unsafe } {
+    // Drawn on 1024 points, in the shape and with the margin that macOS gives to icons.
+    let .Some(c) = Canvas.open(Rect { x: 0.0, y: 0.0, w: 1024.0, h: 1024.0 }, side / 1024.0, .None) else { return .None }
+    defer c.close()
+    c.fill(Rect { x: 100.0, y: 100.0, w: 824.0, h: 824.0 }, 186.0, PLATE, 1.0)
+    let middle = Point { x: 512.0, y: 512.0 }
+    c.polygon(potato_outline(middle.offset(0.0, 16.0), 560.0), SHADE, 1.0)
+    c.polygon(potato_outline(middle.offset(-4.0, -6.0), 548.0), SKIN, 1.0)
+    for (x, y, r) in EYES { c.dot(middle.offset(x * 548.0, y * 548.0), r * 548.0, EYE, 1.0) }
+    let far: f64 = 296.0
+    let long: f64 = 120.0
+    let thick: f64 = 34.0
+    let corners: [(f64, f64); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for (sx, sy) in corners {
+        let corner = middle.offset(sx * far, sy * far)
+        let across = Rect.between(corner.offset(sx * thick / 2.0, sy * thick / 2.0), corner.offset(-sx * long, -sy * thick / 2.0))
+        let down = Rect.between(corner.offset(sx * thick / 2.0, sy * thick / 2.0), corner.offset(-sx * thick / 2.0, -sy * long))
+        c.fill(across, thick / 2.0, PAINTS[0], 1.0)
+        c.fill(down, thick / 2.0, PAINTS[0], 1.0)
+    }
+    c.picture()
+}
+
+/// Writes the icon in all the sizes that macOS asks for.
+pub fn write_icon(path: str) -> bool needs { Mac, std.Unsafe } {
+    let sides: [f64; 7] = [16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0]
+    let out = Mac.data(Mac.data_class())
+    let .Some(writer) = Mac.image_writer(out, ns("com.apple.icns"), sides.len(), .None) else { return false }
+    defer Mac.release_cf(writer)
+    for side in sides {
+        let .Some(picture) = app_icon(side) else { return false }
+        Mac.add_image(writer, picture, .None)
+        Mac.release_cf(picture)
+    }
+    Mac.finish_image(writer) && Mac.write_data(out, ns(path), true)
+}

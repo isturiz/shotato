@@ -30,7 +30,7 @@ fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
     let .Some(picture) = back.picture() else { return false }
     defer shotato.Mac.release_cf(picture)
 
-    let s = shotato.Session.start(shotato.Size { w: screen.w, h: screen.h }, [], at(0.0, 0.0))
+    let s = shotato.Session.start(shotato.Size { w: screen.w, h: screen.h }, [], at(0.0, 0.0), .Picture)
     drag(mut s, at(100.0, 80.0), at(690.0, 430.0))
     drag(mut s, at(420.0, 330.0), at(230.0, 215.0))
     let _ = s.push(.Paint { index: 3 })

@@ -42,7 +42,9 @@ pub extern service Mac {
     fn line_path(c: Obj) = "CGContextStrokePath"
     fn round_rect(move r: Rect, rx: f64, ry: f64, turn: Option<Obj>) -> Obj = "CGPathCreateWithRoundedRect"
     fn add_path(c: Obj, p: Obj) = "CGContextAddPath"
-    fn clip(c: Obj) = "CGContextClip"
+    fn blend(c: Obj, how: i32) = "CGContextSetBlendMode"
+
+    @objc("renderInContext:") fn draw_layers(l: Obj, c: Obj)
 
     // Text and symbols
     @objc_class("NSString") fn string_class() -> Obj
@@ -66,7 +68,9 @@ pub extern service Mac {
     @objc("imageWithSystemSymbolName:accessibilityDescription:") fn symbol(cls: Obj, name: Obj, says: Option<Obj>) -> Option<Obj>
     @objc_class("NSImageSymbolConfiguration") fn symbol_look_class() -> Obj
     @objc("configurationWithPointSize:weight:") fn symbol_look(cls: Obj, size: f64, weight: f64) -> Obj
-    @objc("configurationWithHierarchicalColor:") fn symbol_color(cls: Obj, color: Obj) -> Obj
+    @objc("configurationWithPaletteColors:") fn symbol_colors(cls: Obj, colors: Obj) -> Obj
+    @objc_class("NSArray") fn array_class() -> Obj
+    @objc("arrayWithObject:") fn array_with(cls: Obj, item: Obj) -> Obj
     @objc("configurationByApplyingConfiguration:") fn both_looks(a: Obj, b: Obj) -> Obj
     @objc("imageWithSymbolConfiguration:") fn with_look(i: Obj, look: Obj) -> Option<Obj>
     @objc("size") fn image_size(i: Obj) -> Size

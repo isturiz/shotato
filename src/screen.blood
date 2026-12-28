@@ -1,0 +1,133 @@
+/// Pictures of the screen, and what is on it.
+namespace shotato
+
+@derive(Copy) @repr(transparent)
+priv struct Signal { priv raw: u64 }
+
+@target(os: "macos")
+pub extern service Screens {
+    fn may_capture() -> bool = "CGPreflightScreenCaptureAccess"
+    fn ask_to_capture() -> bool = "CGRequestScreenCaptureAccess"
+    @objc_class("NSScreen") fn screen_class() -> Obj
+    @objc("screens") fn screens(cls: Obj) -> Obj
+    @objc("frame") fn frame(s: Obj) -> Rect
+    @objc("backingScaleFactor") fn scale(s: Obj) -> f64
+    @objc("deviceDescription") fn about(s: Obj) -> Obj
+    @objc_class("NSEvent") fn event_class() -> Obj
+    @objc("mouseLocation") fn mouse(cls: Obj) -> Point
+    @objc("count") fn count(list: Obj) -> u64
+    @objc("objectAtIndex:") fn at(list: Obj, i: u64) -> Obj
+    @objc("objectForKey:") fn get(d: Obj, key: Obj) -> Option<Obj>
+    @objc("longLongValue") fn whole(n: Obj) -> i64
+    @objc("doubleValue") fn real(n: Obj) -> f64
+    fn display_bounds(display: u32) -> Rect = "CGDisplayBounds"
+    fn window_list(options: u32, near: u32) -> Option<Obj> = "CGWindowListCopyWindowInfo"
+    fn window_bounds(d: Obj, mut out: Rect) -> bool = "CGRectMakeWithDictionaryRepresentation"
+
+    @objc_class("SCShareableContent") fn content_class() -> Obj
+    @objc_block("once") fn on_result(f: (Option<Obj>, Option<Obj>) -> ()) -> objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>
+    @objc("getShareableContentExcludingDesktopWindows:onScreenWindowsOnly:completionHandler:")
+    fn find_content(cls: Obj, no_desktop: bool, visible: bool, done: objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>)
+    @objc("displays") fn displays(content: Obj) -> Obj
+    @objc("displayID") fn display_id(d: Obj) -> u32
+    @objc_class("SCContentFilter") fn filter_class() -> Obj
+    @objc("alloc") fn alloc(cls: Obj) -> Obj
+    @objc("initWithDisplay:excludingWindows:") fn filter(new: Obj, display: Obj, without: Obj) -> Obj
+    @objc("array") fn no_items(cls: Obj) -> Obj
+    @objc_class("SCStreamConfiguration") fn settings_class() -> Obj
+    @objc("new") fn make(cls: Obj) -> Obj
+    @objc("setWidth:") fn set_width(o: Obj, px: u64)
+    @objc("setHeight:") fn set_height(o: Obj, px: u64)
+    @objc("setShowsCursor:") fn set_cursor(o: Obj, on: bool)
+    @objc_class("SCScreenshotManager") fn camera_class() -> Obj
+    @objc("captureImageWithFilter:configuration:completionHandler:")
+    fn capture(cls: Obj, filter: Obj, settings: Obj, done: objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>)
+
+    fn new_signal(n: i64) -> Signal = "dispatch_semaphore_create"
+    fn signal(s: Signal) -> i64 = "dispatch_semaphore_signal"
+    fn wait(s: Signal, until: u64) -> i64 = "dispatch_semaphore_wait"
+    fn time_from(start: u64, nanoseconds: i64) -> u64 = "dispatch_time"
+    fn zeroed(n: u64, size: u64) -> std.ffi.MutPtr<u64> = "calloc"
+}
+
+pub bundle Capturing = { Mac, Screens, objc.BlockSys, objc.DarwinBlockRuntime }
+
+/// A display, with its place among the others in points. The first one has its top left corner at 0, 0, and y grows downwards.
+@derive(Copy)
+pub struct Display { pub id: u32, pub area: Rect, pub scale: f64, pub screen: Obj }
+
+/// The display with the pointer on it, and where on it that is.
+pub fn pointed_display() -> Option<(Display, Point)> needs { Mac, Screens } {
+    // AppKit counts from the bottom left corner of the first screen.
+    let mouse = Screens.mouse(Screens.event_class())
+    let all = Screens.screens(Screens.screen_class())
+    for i in 0..Screens.count(all) {
+        let screen = Screens.at(all, i)
+        let f = Screens.frame(screen)
+        // The topmost row is on the far edge, which `contains` leaves out.
+        if mouse.x < f.x || mouse.x > f.right() || mouse.y < f.y || mouse.y > f.bottom() { continue }
+        let .Some(number) = Screens.get(Screens.about(screen), ns("NSScreenNumber")) else { continue }
+        let id = Screens.whole(number).to_u32()
+        return .Some((Display { id, area: Screens.display_bounds(id), scale: Screens.scale(screen), screen }, Point { x: mouse.x - f.x, y: f.bottom() - mouse.y }))
+    }
+    .None
+}
+
+/// The windows on this display from front to back, with their places on it.
+pub fn windows_on(d: Display) -> Vec<Rect> needs { Mac, Screens } {
+    // Only those on the screen, and without the desktop.
+    let .Some(list) = Screens.window_list(1 | 16, 0) else { return [] }
+    defer Mac.release_cf(list)
+    let whole = Rect { x: 0.0, y: 0.0, w: d.area.w, h: d.area.h }
+    let out: Vec<Rect> = []
+    for i in 0..Screens.count(list) {
+        let window = Screens.at(list, i)
+        // Other layers have the menu bar, the Dock and what floats above windows.
+        if Screens.get(window, ns("kCGWindowLayer")) is .Some(layer) && Screens.whole(layer) != 0 { continue }
+        if Screens.get(window, ns("kCGWindowAlpha")) is .Some(alpha) && Screens.real(alpha) == 0.0 { continue }
+        let .Some(bounds) = Screens.get(window, ns("kCGWindowBounds")) else { continue }
+        let r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        if !Screens.window_bounds(bounds, mut r) { continue }
+        let place = r.offset(-d.area.x, -d.area.y)
+        if !place.intersect(whole).is_empty() { out.push(place) }
+    }
+    out
+}
+
+priv const SECOND: i64 = 1_000_000_000
+
+/// Waits for an answer that macOS gives on another thread, and keeps it. Whoever asks releases it. `None` after a failure or five seconds.
+priv fn answer(ask: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> Option<Obj> needs { Capturing, std.Unsafe } {
+    // It isn't freed, because a late answer would still write to it.
+    let slot = Screens.zeroed(1, 8)
+    let ready = Screens.new_signal(0)
+    let done = Screens.on_result() { found, _error =>
+        if found is .Some(o) { slot.write(Mac.retain_cf(o).raw) }
+        let _ = Screens.signal(ready)
+    }
+    ask(done)
+    objc.once_block_release(move done)
+    if Screens.wait(ready, Screens.time_from(0, SECOND * 5)) != 0 { return .None }
+    let raw = slot.read()
+    if raw == 0 { .None } else { .Some(Obj { raw }) }
+}
+
+/// A picture of the whole display as it is now, without the pointer. Whoever asks releases it.
+pub fn photograph(d: Display) -> Option<Obj> needs { Capturing, std.Unsafe } {
+    let .Some(content) = answer() { done => Screens.find_content(Screens.content_class(), false, true, done) } else { return .None }
+    defer Mac.release_cf(content)
+    let displays = Screens.displays(content)
+    for i in 0..Screens.count(displays) {
+        let display = Screens.at(displays, i)
+        if Screens.display_id(display) != d.id { continue }
+        let filter = Screens.filter(Screens.alloc(Screens.filter_class()), display, Screens.no_items(Mac.array_class()))
+        defer Mac.release_cf(filter)
+        let settings = Screens.make(Screens.settings_class())
+        defer Mac.release_cf(settings)
+        Screens.set_width(settings, (d.area.w * d.scale).round().to_u64())
+        Screens.set_height(settings, (d.area.h * d.scale).round().to_u64())
+        Screens.set_cursor(settings, false)
+        return answer() { done => Screens.capture(Screens.camera_class(), filter, settings, done) }
+    }
+    .None
+}

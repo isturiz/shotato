@@ -1,0 +1,123 @@
+/// The app in the menu bar, and its loop.
+namespace shotato
+
+/// The keys with the letters X and T on any keyboard.
+priv const KEY_X: u32 = 7
+priv const KEY_T: u32 = 17
+/// Option and Shift, as AppKit counts them.
+priv const OPTION_SHIFT: u64 = 0x80000 | 0x20000
+
+pub bundle Everything = { Capturing, Desk }
+
+pub fn main() {
+    provide { std.Unsafe } { provide { Mac, Screens, Desk, objc.BlockSys, objc.DarwinBlockRuntime } {
+        let pool = Mac.pool_push()
+        let cls = make_window_class()
+        // An app without a Dock icon.
+        let _ = Desk.set_policy(app(), 1)
+        Desk.finish_launching(app())
+        let spanish = in_spanish()
+        add_menu(spanish)
+        if !hear_shortcuts() || !add_shortcut(KEY_X, .Capture) || !add_shortcut(KEY_T, .Words) { Desk.beep() }
+        // macOS asks only the first time.
+        if !Screens.may_capture() { let _ = Screens.ask_to_capture() }
+        Mac.pool_pop(pool)
+        let open: Option<Overlay> = .None
+        while true { if !turn(cls, mut open) { return } }
+    } }
+}
+
+/// Waits for an event and handles it. Says `false` when the app has to end.
+priv fn turn(cls: Obj, mut open: Option<Overlay>) -> bool needs { Everything, std.Unsafe } {
+    let pool = Mac.pool_push()
+    defer Mac.pool_pop(pool)
+    let .Some(event) = Desk.next_event(app(), std.u64.MAX, Desk.never(Desk.date_class()), ns("kCFRunLoopDefaultMode"), true) else { return true }
+    if command_in(event) is .Some(command) {
+        match command {
+            .Quit => return false
+            .Capture => { if open.is_none() { open = freeze(cls, .Picture) } }
+            .Words => { if open.is_none() { open = freeze(cls, .Words) } }
+        }
+        return true
+    }
+    if !hear(mut open, event) { Desk.send(app(), event) }
+    true
+}
+
+/// Gives an event to the overlay, if there is one. Says `false` when macOS has to have it.
+priv fn hear(mut open: Option<Overlay>, event: Obj) -> bool needs { Everything, std.Unsafe } {
+    let .Some(o) = std.mem.replace(mut open, .None) else { return false }
+    let .Some(action) = o.hear(event) else {
+        open = .Some(move o)
+        return false
+    }
+    let done = match action {
+        .Redraw | .Write { .. } => { o.redraw(); false }
+        .Close => true
+        .Copy => use_picture(o) { p => copy_picture(p) }
+        .Save => use_picture(o) { p => save_picture(p).is_some() }
+        .Read => use_picture(o) { p =>
+            let text = read_text(p)
+            !text.is_empty() && copy_text(text)
+        }
+    }
+    if done { o.close() } else { open = .Some(move o) }
+    true
+}
+
+/// Hands the finished picture to `use_it`, and beeps when that fails. The capture stays open then.
+priv fn use_picture(o: Overlay, use_it: (Obj) -> bool) -> bool needs { Everything, std.Unsafe } {
+    let ok = if o.finish() is .Some(p) {
+        defer Mac.release_cf(p)
+        use_it(p)
+    } else { false }
+    if !ok { Desk.beep() }
+    ok
+}
+
+/// Freezes the display with the pointer.
+priv fn freeze(cls: Obj, purpose: Purpose) -> Option<Overlay> needs { Everything, std.Unsafe } {
+    if !Screens.may_capture() {
+        let _ = Screens.ask_to_capture()
+        return .None
+    }
+    let .Some((display, pointer)) = pointed_display() else { return .None }
+    let windows = windows_on(display)
+    let .Some(photo) = photograph(display) else {
+        Desk.beep()
+        return .None
+    }
+    let o = Overlay.open(cls, display, photo, Session.start(Size { w: display.area.w, h: display.area.h }, move windows, pointer, purpose))
+    o.show()
+    .Some(move o)
+}
+
+/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs.
+priv fn add_menu(spanish: bool) needs { Mac, Desk, std.Unsafe } {
+    let item = Desk.retain(Desk.new_item(Desk.system_bar(Desk.bar_class()), -2.0))
+    if Desk.item_button(item) is .Some(button) {
+        Desk.set_tip(button, ns("Shotato"))
+        if menu_icon() is .Some(icon) { Desk.set_image(button, icon) }
+    }
+    let cls = Desk.new_class(Desk.object_class(), c"ShotatoMenu", 0) ?? Desk.object_class()
+    let chosen = Desk.selector(c"shotatoChosen:")
+    let _ = Desk.add_action(cls, chosen, Desk.menu_chosen(), c"v@:@")
+    Desk.finish_class(cls)
+    let target = Desk.make(cls)
+    let menu = Desk.make(Desk.menu_class())
+    let add = [
+        (if spanish { "Capturar" } else { "Capture" }, "x", Command.Capture)
+        (if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }, "t", Command.Words)
+        (if spanish { "Salir de Shotato" } else { "Quit Shotato" }, "", Command.Quit)
+    ]
+    for (title, key, command) in add {
+        if command == .Quit { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
+        let line = Desk.init_line(Desk.alloc(Desk.line_class()), ns(title), chosen, ns(key))
+        Desk.set_target(line, target)
+        Desk.set_tag(line, command.number())
+        Desk.set_line_flags(line, OPTION_SHIFT)
+        Desk.add_line(menu, line)
+        Desk.release(line)
+    }
+    Desk.set_menu(item, menu)
+}
