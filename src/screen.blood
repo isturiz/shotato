@@ -33,6 +33,11 @@ pub extern service Screens {
     @objc_class("SCContentFilter") fn filter_class() -> Obj
     @objc("alloc") fn alloc(cls: Obj) -> Obj
     @objc("initWithDisplay:excludingWindows:") fn filter(new: Obj, display: Obj, without: Obj) -> Obj
+    @objc("initWithDisplay:excludingApplications:exceptingWindows:") fn filter_apps(new: Obj, display: Obj, without: Obj, but: Obj) -> Obj
+    @objc("applications") fn apps(content: Obj) -> Obj
+    @objc("processID") fn process_of(app: Obj) -> i32
+    fn our_process() -> i32 = "getpid"
+    @objc("setSourceRect:") fn set_part(o: Obj, move part: Rect)
     @objc("array") fn no_items(cls: Obj) -> Obj
     @objc_class("SCStreamConfiguration") fn settings_class() -> Obj
     @objc("new") fn make(cls: Obj) -> Obj
@@ -56,29 +61,44 @@ pub bundle Capturing = { Mac, Screens, objc.BlockSys, objc.DarwinBlockRuntime }
 @derive(Copy)
 pub struct Display { pub id: u32, pub area: Rect, pub scale: f64, pub screen: Obj }
 
-/// The display with the pointer on it, and where on it that is.
-pub fn pointed_display() -> Option<(Display, Point)> needs { Mac, Screens } {
-    // AppKit counts from the bottom left corner of the first screen.
-    let mouse = Screens.mouse(Screens.event_class())
+pub fn displays() -> Vec<Display> needs { Mac, Screens } {
     let all = Screens.screens(Screens.screen_class())
+    let out: Vec<Display> = []
     for i in 0..Screens.count(all) {
         let screen = Screens.at(all, i)
-        let f = Screens.frame(screen)
-        // The topmost row is on the far edge, which `contains` leaves out.
-        if mouse.x < f.x || mouse.x > f.right() || mouse.y < f.y || mouse.y > f.bottom() { continue }
         let .Some(number) = Screens.get(Screens.about(screen), ns("NSScreenNumber")) else { continue }
         let id = Screens.whole(number).to_u32()
-        return .Some((Display { id, area: Screens.display_bounds(id), scale: Screens.scale(screen), screen }, Point { x: mouse.x - f.x, y: f.bottom() - mouse.y }))
+        out.push(Display { id, area: Screens.display_bounds(id), scale: Screens.scale(screen), screen })
     }
-    .None
+    out
 }
 
-/// The windows on this display from front to back, with their places on it.
-pub fn windows_on(d: Display) -> Vec<Rect> needs { Mac, Screens } {
+/// Where the pointer is among the displays.
+pub fn pointer() -> Point needs { Screens } {
+    let mouse = Screens.mouse(Screens.event_class())
+    let all = Screens.screens(Screens.screen_class())
+    // AppKit counts from the bottom left corner of the first screen.
+    let height = if Screens.count(all) == 0 { 0.0 } else { Screens.frame(Screens.at(all, 0)).h }
+    Point { x: mouse.x, y: height - mouse.y }
+}
+
+/// The display with the pointer on it, or the nearest one. `None` when there are no displays.
+pub fn pointed_display() -> Option<Display> needs { Mac, Screens } {
+    let p = pointer()
+    let best: Option<Display> = .None
+    let far = std.f64.INFINITY
+    for d in displays() {
+        let away = if d.area.contains(p) { -1.0 } else { d.area.nearest(p).distance(p) }
+        if away < far { best = .Some(d); far = away }
+    }
+    best
+}
+
+/// The windows on the displays, from front to back.
+pub fn windows() -> Vec<Rect> needs { Mac, Screens } {
     // Only those on the screen, and without the desktop.
     let .Some(list) = Screens.window_list(1 | 16, 0) else { return [] }
     defer Mac.release_cf(list)
-    let whole = Rect { x: 0.0, y: 0.0, w: d.area.w, h: d.area.h }
     let out: Vec<Rect> = []
     for i in 0..Screens.count(list) {
         let window = Screens.at(list, i)
@@ -87,47 +107,102 @@ pub fn windows_on(d: Display) -> Vec<Rect> needs { Mac, Screens } {
         if Screens.get(window, ns("kCGWindowAlpha")) is .Some(alpha) && Screens.real(alpha) == 0.0 { continue }
         let .Some(bounds) = Screens.get(window, ns("kCGWindowBounds")) else { continue }
         let r = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-        if !Screens.window_bounds(bounds, mut r) { continue }
-        let place = r.offset(-d.area.x, -d.area.y)
-        if !place.intersect(whole).is_empty() { out.push(place) }
+        if Screens.window_bounds(bounds, mut r) && !r.is_empty() { out.push(r) }
     }
     out
 }
 
 priv const SECOND: i64 = 1_000_000_000
 
-/// Waits for an answer that macOS gives on another thread, and keeps it. Whoever asks releases it. `None` after a failure or five seconds.
-priv fn answer(ask: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> Option<Obj> needs { Capturing, std.Unsafe } {
-    // It isn't freed, because a late answer would still write to it.
+/// An answer that macOS gives on another thread.
+@derive(Copy)
+priv struct Answer { slot: std.ffi.MutPtr<u64>, ready: Signal }
+
+/// Asks something, without waiting for the answer.
+priv fn ask(f: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> Answer needs { Capturing, std.Unsafe } {
+    // Neither is freed, because a late answer would still use them.
     let slot = Screens.zeroed(1, 8)
     let ready = Screens.new_signal(0)
     let done = Screens.on_result() { found, _error =>
         if found is .Some(o) { slot.write(Mac.retain_cf(o).raw) }
         let _ = Screens.signal(ready)
     }
-    ask(done)
+    f(done)
     objc.once_block_release(move done)
-    if Screens.wait(ready, Screens.time_from(0, SECOND * 5)) != 0 { return .None }
-    let raw = slot.read()
+    Answer { slot, ready }
+}
+
+/// Waits for an answer. Whoever asks releases it. `None` after a failure or five seconds.
+priv fn Answer.wait(a: Answer) -> Option<Obj> needs { Screens, std.Unsafe } {
+    if Screens.wait(a.ready, Screens.time_from(0, SECOND * 5)) != 0 { return .None }
+    let raw = a.slot.read()
     if raw == 0 { .None } else { .Some(Obj { raw }) }
 }
 
-/// A picture of the whole display as it is now, without the pointer. Whoever asks releases it.
-pub fn photograph(d: Display) -> Option<Obj> needs { Capturing, std.Unsafe } {
-    let .Some(content) = answer() { done => Screens.find_content(Screens.content_class(), false, true, done) } else { return .None }
+/// What takes pictures of a display, or of a part of it, without the pointer.
+@derive(Copy)
+pub struct Camera { priv filter: Obj, priv settings: Obj }
+
+/// A camera for each display that macOS lets see, in the same order. With `ours` as `false`, the windows of Shotato aren't in its pictures.
+pub fn cameras(all: Vec<Display>, ours: bool) -> Vec<Option<Camera>> needs { Capturing, std.Unsafe } {
+    let .Some(content) = ask() { done => Screens.find_content(Screens.content_class(), false, true, done) }.wait() else { return [Option<Camera>.None for _ in all] }
     defer Mac.release_cf(content)
-    let displays = Screens.displays(content)
-    for i in 0..Screens.count(displays) {
-        let display = Screens.at(displays, i)
-        if Screens.display_id(display) != d.id { continue }
-        let filter = Screens.filter(Screens.alloc(Screens.filter_class()), display, Screens.no_items(Mac.array_class()))
-        defer Mac.release_cf(filter)
-        let settings = Screens.make(Screens.settings_class())
-        defer Mac.release_cf(settings)
-        Screens.set_width(settings, (d.area.w * d.scale).round().to_u64())
-        Screens.set_height(settings, (d.area.h * d.scale).round().to_u64())
-        Screens.set_cursor(settings, false)
-        return answer() { done => Screens.capture(Screens.camera_class(), filter, settings, done) }
+    let found = Screens.displays(content)
+    let out: Vec<Option<Camera>> = []
+    for d in all {
+        let camera: Option<Camera> = .None
+        for i in 0..Screens.count(found) {
+            let display = Screens.at(found, i)
+            if Screens.display_id(display) != d.id { continue }
+            let new = Screens.alloc(Screens.filter_class())
+            let none = Screens.no_items(Mac.array_class())
+            let filter = if ours { Screens.filter(new, display, none) } else { Screens.filter_apps(new, display, our_apps(content), none) }
+            let settings = Screens.make(Screens.settings_class())
+            Screens.set_width(settings, (d.area.w * d.scale).round().to_u64())
+            Screens.set_height(settings, (d.area.h * d.scale).round().to_u64())
+            Screens.set_cursor(settings, false)
+            camera = .Some(Camera { filter, settings })
+            break
+        }
+        out.push(camera)
     }
-    .None
+    out
+}
+
+/// This app in the list of those that can be captured, for a filter to leave out.
+priv fn our_apps(content: Obj) -> Obj needs { Mac, Screens } {
+    let apps = Screens.apps(content)
+    for i in 0..Screens.count(apps) {
+        let app = Screens.at(apps, i)
+        if Screens.process_of(app) == Screens.our_process() { return Mac.array_with(Mac.array_class(), app) }
+    }
+    Screens.no_items(Mac.array_class())
+}
+
+/// Points the camera at a part of its display, given in points from the corner of the display.
+pub fn Camera.aim(c: Camera, part: Rect, scale: f64) needs { Screens } {
+    Screens.set_part(c.settings, part)
+    Screens.set_width(c.settings, (part.w * scale).round().to_u64())
+    Screens.set_height(c.settings, (part.h * scale).round().to_u64())
+}
+
+priv fn Camera.press(c: Camera) -> Answer needs { Capturing, std.Unsafe } { ask() { done => Screens.capture(Screens.camera_class(), c.filter, c.settings, done) } }
+
+/// Takes a picture now. Whoever asks releases it.
+pub fn Camera.shoot(c: Camera) -> Option<Obj> needs { Capturing, std.Unsafe } { c.press().wait() }
+
+pub fn Camera.put_away(c: Camera) needs { Mac } {
+    Mac.release_cf(c.filter)
+    Mac.release_cf(c.settings)
+}
+
+/// Pictures of all these displays at the same moment. Those that can't be taken are left out. Whoever asks releases them.
+pub fn photograph(all: Vec<Display>) -> Vec<Photo> needs { Capturing, std.Unsafe } {
+    let taking: Vec<(Answer, Display)> = []
+    let ready = cameras(all, true)
+    for i in 0..ready.len() { if ready[i] is .Some(c) { taking.push((c.press(), all[i])) } }
+    let out: Vec<Photo> = []
+    for (answer, d) in taking { if answer.wait() is .Some(picture) { out.push(Photo { picture, area: d.area, scale: d.scale }) } }
+    for c in ready { if c is .Some(camera) { camera.put_away() } }
+    out
 }

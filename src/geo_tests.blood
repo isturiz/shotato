@@ -46,3 +46,23 @@ test "handles are found at their places, and not in the middle" {
     for h in HANDLES { assert BOX.handle_at(h.place(BOX), 4.0) == .Some(h) }
     assert BOX.handle_at(BOX.center(), 4.0) is .None
 }
+
+test "what is around a hole covers all but the hole" {
+    let whole = Rect { x: -50.0, y: 0.0, w: 200.0, h: 100.0 }
+    let sides = BOX.around(whole)
+    let sum = 0.0f64
+    for r in sides {
+        assert r.intersect(BOX).is_empty() && (r.is_empty() || r.intersect(whole) == r)
+        sum += r.w * r.h
+    }
+    assert sum + BOX.w * BOX.h == whole.w * whole.h
+    // Nothing of it is on this display.
+    assert BOX.around(whole.offset(500.0, 0.0))[0] == whole.offset(500.0, 0.0)
+}
+
+test "joining and the nearest place" {
+    assert BOX.join(BOX.offset(100.0, -20.0)) == Rect { x: 10.0, y: 0.0, w: 130.0, h: 60.0 }
+    assert BOX.join(Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }) == BOX
+    assert BOX.nearest(Point { x: 0.0, y: 30.0 }) == Point { x: 10.0, y: 30.0 }
+    assert BOX.nearest(BOX.center()) == BOX.center()
+}

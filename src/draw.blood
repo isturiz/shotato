@@ -313,12 +313,26 @@ pub fn png(picture: Obj) -> Option<Obj> needs { Mac } {
     if Mac.finish_image(writer) { .Some(out) } else { .None }
 }
 
-/// The finished picture: what `area` holds of `screen`, a picture of all of it, with the marks. Whoever asks releases it.
-pub fn finish(screen: Obj, s: Session, scale: f64) -> Option<Obj> needs { Mac, std.Unsafe } {
+/// A picture of a display and where it belongs.
+@derive(Copy)
+pub struct Photo { pub picture: Obj, pub area: Rect, pub scale: f64 }
+
+/// The scale of a picture of `area`: that of the sharpest display it's on.
+pub fn scale_for(photos: Vec<Photo>, area: Rect) -> f64 {
+    let scale = 0.0f64
+    for p in photos { if !p.area.intersect(area).is_empty() { scale = std.num.max(scale, p.scale) } }
+    if scale == 0.0 { 1.0 } else { scale }
+}
+
+/// The finished picture: what is selected of all displays, with the marks. Whoever asks releases it.
+pub fn finish(photos: Vec<Photo>, s: Session) -> Option<Obj> needs { Mac, std.Unsafe } {
+    let scale = scale_for(photos, s.area())
     let area = s.area().to_pixels(scale).intersect(s.screen)
-    let .Some(c) = Canvas.open(area, scale, .Some(screen)) else { return .None }
+    let like: Option<Obj> = .None
+    for p in photos { if like.is_none() && !p.area.intersect(area).is_empty() { like = .Some(p.picture) } }
+    let .Some(c) = Canvas.open(area, scale, like) else { return .None }
     defer c.close()
-    c.image(screen, s.screen)
+    for p in photos { if !p.area.intersect(area).is_empty() { c.image(p.picture, p.area) } }
     c.marks(s.marks)
     c.picture()
 }

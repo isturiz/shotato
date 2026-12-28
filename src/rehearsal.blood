@@ -37,22 +37,24 @@ bundle Rehearsing = { shotato.Everything, Stage }
 
 fn at(x: f64, y: f64) -> shotato.Point { shotato.Point { x, y } }
 
-fn mouse(mut o: shotato.Overlay, kind: u64, p: shotato.Point) -> Option<shotato.Action> needs { Rehearsing, std.Unsafe } {
-    let .Some(e) = Stage.mouse(shotato.Screens.event_class(), kind, at(p.x, HEIGHT - p.y), 0, 0.0, Stage.number(o.window), .None, 0, 1, 1.0) else { return .None }
+/// The mouse on the display with this number, at a place among all of them.
+fn mouse(mut o: shotato.Overlay, kind: u64, p: shotato.Point, pane: u64 = 0) -> Option<shotato.Action> needs { Rehearsing, std.Unsafe } {
+    let on = o.panes[pane].display.area
+    let .Some(e) = Stage.mouse(shotato.Screens.event_class(), kind, at(p.x - on.x, on.bottom() - p.y), 0, 0.0, Stage.number(o.panes[pane].window), .None, 0, 1, 1.0) else { return .None }
     let a = o.hear(e)
     o.redraw()
     a
 }
 
-fn drag(mut o: shotato.Overlay, from: shotato.Point, to: shotato.Point) needs { Rehearsing, std.Unsafe } {
-    let _ = mouse(mut o, DOWN, from)
-    let _ = mouse(mut o, DRAGGED, to)
-    let _ = mouse(mut o, UP, to)
+fn drag(mut o: shotato.Overlay, from: shotato.Point, to: shotato.Point, pane: u64 = 0) needs { Rehearsing, std.Unsafe } {
+    let _ = mouse(mut o, DOWN, from, pane)
+    let _ = mouse(mut o, DRAGGED, to, pane)
+    let _ = mouse(mut o, UP, to, pane)
 }
 
 fn key(mut o: shotato.Overlay, text: str, code: u16 = 0, flags: u64 = 0) -> Option<shotato.Action> needs { Rehearsing, std.Unsafe } {
     let t = shotato.ns(text)
-    let .Some(e) = Stage.key(shotato.Screens.event_class(), 10, at(0.0, 0.0), flags, 0.0, Stage.number(o.window), .None, t, t, false, code) else { return .None }
+    let .Some(e) = Stage.key(shotato.Screens.event_class(), 10, at(0.0, 0.0), flags, 0.0, Stage.number(o.panes[0].window), .None, t, t, false, code) else { return .None }
     let a = o.hear(e)
     o.redraw()
     a
@@ -80,7 +82,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()
-        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + in_a_folder() }
+        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + across() + in_a_folder() }
     } }
     if wrong == 0 { 0 } else { 1 }
 }
@@ -95,10 +97,10 @@ fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let _ = shotato.Desk.set_policy(shotato.app(), 1)
     shotato.Desk.finish_launching(shotato.app())
     let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(shotato.Screens.screens(shotato.Screens.screen_class()), 0) }
-    let o = shotato.Overlay.open(shotato.make_window_class(), display, photo, shotato.Session.start(shotato.Size { w: area.w, h: area.h }, [], at(0.0, 0.0), .Picture))
-    shotato.Desk.set_window_frame(o.window, shotato.Rect { x: 40.0, y: 40.0, w: area.w, h: area.h }, true)
+    let o = shotato.Overlay.open(shotato.make_window_class(), [display], [shotato.Photo { picture: photo, area, scale: 2.0 }], shotato.Session.start([area], [], at(0.0, 0.0), .Picture))
+    shotato.Desk.set_window_frame(o.panes[0].window, shotato.Rect { x: 40.0, y: 40.0, w: area.w, h: area.h }, true)
     o.show()
-    let before = shotato.Desk.has_keys(o.window)
+    let before = shotato.Desk.has_keys(o.panes[0].window)
     let got = false
     for turn in 0..40 {
         if turn == 10 { for down in [true, false] {
@@ -110,27 +112,34 @@ fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
         if shotato.Desk.kind(e) == 10 { got = shotato.Desk.key_code(e) == 80 }
         shotato.Desk.send(shotato.app(), e)
     }
-    std.sys.Stdio.eprintln("has the keys: at first $before, later ${shotato.Desk.has_keys(o.window)}; app active: ${Stage.is_active(shotato.app())}")
+    std.sys.Stdio.eprintln("has the keys: at first $before, later ${shotato.Desk.has_keys(o.panes[0].window)}; app active: ${Stage.is_active(shotato.app())}")
     o.close()
     expect(got, "a key gets to the overlay")
 }
 
 fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     if !shotato.Screens.may_capture() { return expect(false, "this terminal may record the screen") }
-    let .Some((display, _)) = shotato.pointed_display() else { return expect(false, "the pointer is on a display") }
+    let all = shotato.displays()
+    if all.is_empty() { return expect(false, "there is a display") }
     // The first one also starts the service of macOS that takes them.
-    for _ in 0..3 { if shotato.photograph(display) is .Some(p) { shotato.Mac.release_cf(p) } }
+    for _ in 0..3 { for p in shotato.photograph(all) { shotato.Mac.release_cf(p.picture) } }
     let start = std.perf.now_ns()
-    let windows = shotato.windows_on(display)
+    let windows = shotato.windows()
     let listed = std.perf.now_ns()
-    let .Some(photo) = shotato.photograph(display) else { return expect(false, "the display can be photographed") }
-    defer shotato.Mac.release_cf(photo)
+    let photos = shotato.photograph(all)
     let end = std.perf.now_ns()
-    let w = shotato.Mac.picture_width(photo)
-    let h = shotato.Mac.picture_height(photo)
-    std.sys.Stdio.eprintln("${windows.len()} windows in ${(listed - start) / 1000} us, picture of $w x $h in ${(end - listed) / 1000} us")
-    expect(w == (display.area.w * display.scale).round().to_u64() && h == (display.area.h * display.scale).round().to_u64(), "the picture has every pixel")
+    defer release_all(photos)
+    std.sys.Stdio.eprintln("${windows.len()} windows in ${(listed - start) / 1000} us, ${photos.len()} of ${all.len()} displays in ${(end - listed) / 1000} us")
+    let wrong = expect(photos.len() == all.len(), "every display is photographed")
+    for p in photos {
+        let w = shotato.Mac.picture_width(p.picture)
+        let h = shotato.Mac.picture_height(p.picture)
+        wrong += expect(w == (p.area.w * p.scale).round().to_u64() && h == (p.area.h * p.scale).round().to_u64(), "$w x $h is every pixel")
+    }
+    wrong
 }
+
+fn release_all(photos: Vec<shotato.Photo>) needs { shotato.Mac } { for p in photos { shotato.Mac.release_cf(p.picture) } }
 
 fn press(mut g: shotato.Gallery, code: u16) -> Option<shotato.Wish> needs { Rehearsing } {
     let none = shotato.ns("")
@@ -187,6 +196,38 @@ fn history(home: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.
     }
 }
 
+/// Selects across two displays, the second one lower and with fewer pixels.
+fn across() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let first = shotato.Rect { x: 0.0, y: 0.0, w: 480.0, h: 300.0 }
+    let second = shotato.Rect { x: 480.0, y: 50.0, w: 400.0, h: 300.0 }
+    let screen = shotato.Screens.at(shotato.Screens.screens(shotato.Screens.screen_class()), 0)
+    let displays: Vec<shotato.Display> = []
+    let photos: Vec<shotato.Photo> = []
+    for (area, scale, color) in [(first, 2.0f64, shotato.PAINTS[3]), (second, 1.0, shotato.PAINTS[2])] {
+        let .Some(c) = shotato.Canvas.open(area, scale, .None) else { return 1 }
+        defer c.close()
+        c.fill(area, 0.0, color, 1.0)
+        c.centered(if scale > 1.5 { "LEFT" } else { "RIGHT" }, area, shotato.ink(40.0, 0.4, shotato.WHITE))
+        let .Some(picture) = c.picture() else { return 1 }
+        displays.push(shotato.Display { id: 0, area, scale, screen })
+        photos.push(shotato.Photo { picture, area, scale })
+    }
+    let o = shotato.Overlay.open(shotato.make_window_class(), displays, photos, shotato.Session.start([first, second], [], at(10.0, 10.0), .Picture))
+    drag(mut o, at(150.0, 100.0), at(780.0, 280.0))
+    let wrong = expect(o.session.area() == shotato.Rect { x: 150.0, y: 100.0, w: 630.0, h: 180.0 }, "a drag goes on to the next display")
+    drag(mut o, at(700.0, 250.0), at(300.0, 120.0), 1)
+    wrong += expect(o.session.marks.len() == 1, "an arrow can come back from it")
+    if o.finish() is .Some(p) {
+        defer shotato.Mac.release_cf(p)
+        wrong += expect(shotato.Mac.picture_width(p) == 1260 && shotato.Mac.picture_height(p) == 360, "both parts have the pixels of the sharper one")
+        let text = shotato.read_text(p)
+        wrong += expect(text.contains("LEFT") && text.contains("RIGHT"), "both displays are in the picture")
+        if shotato.png(p) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/across.png"), true) }
+    } else { wrong += expect(false, "there is a picture") }
+    o.close()
+    wrong
+}
+
 /// Pretends that a shortcut was pressed, as Carbon tells it, and waits up to a second for its command, as the main loop does.
 fn shortcut() -> bool needs { Rehearsing } {
     if !shotato.hear_shortcuts() { return false }
@@ -213,7 +254,7 @@ fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let all = shotato.Screens.screens(shotato.Screens.screen_class())
     if shotato.Screens.count(all) == 0 { return expect(false, "there is a screen") }
     let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(all, 0) }
-    let o = shotato.Overlay.open(shotato.make_window_class(), display, photo, shotato.Session.start(shotato.Size { w: area.w, h: area.h }, [], at(0.0, 0.0), .Picture))
+    let o = shotato.Overlay.open(shotato.make_window_class(), [display], [shotato.Photo { picture: photo, area, scale: 2.0 }], shotato.Session.start([area], [], at(0.0, 0.0), .Picture))
     let wrong: u64 = 0
 
     drag(mut o, at(100.0, 100.0), at(700.0, 420.0))
@@ -224,7 +265,7 @@ fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     drag(mut o, at(222.0, 168.0), at(380.0, 202.0))
     let _ = key(mut o, "t")
     let _ = mouse(mut o, DOWN, at(420.0, 320.0))
-    Stage.insert(Stage.focused(o.window), shotato.ns("¡Ñandú, café!"), Span { at: 0, length: 0 })
+    Stage.insert(Stage.focused(o.panes[0].window), shotato.ns("¡Ñandú, café!"), Span { at: 0, length: 0 })
     wrong += expect(key(mut o, "a") is .None, "letters go to the text while typing")
     let _ = key(mut o, "\r", 36)
     wrong += expect(o.session.marks.len() == 3 && o.session.marks[2].shape == (shotato.Shape.Text { at: at(420.0, 320.0), text: "¡Ñandú, café!", size: o.session.marks[2].shape.bounds().size() }), "typed text stays, with its accents")
@@ -251,7 +292,7 @@ fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
 
     if shotato.Canvas.open(area, 2.0, .None) is .Some(c) {
         defer c.close()
-        c.layers(o.root, area)
+        c.layers(o.panes[0].root, area)
         if c.picture() is .Some(p) {
             defer shotato.Mac.release_cf(p)
             wrong += expect(shotato.read_text(p).contains("Shotato reads this line"), "the frozen screen is seen below the marks")

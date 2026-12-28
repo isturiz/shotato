@@ -4,7 +4,7 @@ priv fn at(x: f64, y: f64) -> Point { Point { x, y } }
 
 /// A screen of 1000 by 800 with a small window in front of a large one.
 priv fn begin() -> Session {
-    Session.start(Size { w: 1000.0, h: 800.0 }, [Rect { x: 100.0, y: 100.0, w: 200.0, h: 200.0 }, Rect { x: 50.0, y: 50.0, w: 600.0, h: 900.0 }], at(0.0, 0.0), .Picture)
+    Session.start([Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }], [Rect { x: 100.0, y: 100.0, w: 200.0, h: 200.0 }, Rect { x: 50.0, y: 50.0, w: 600.0, h: 900.0 }], at(0.0, 0.0), .Picture)
 }
 
 priv fn drag(mut s: Session, from: Point, to: Point, straight: bool = false) {
@@ -249,4 +249,33 @@ test "arrow keys move the chosen mark, or else the selection" {
     s.nudge(0.0, 1.0)
     assert s.marks[0].shape == .Number { at: at(300.0, 301.0) }
     assert s.area().x == 190.0
+}
+
+/// A second display at the left of the first, which is lower.
+priv fn two() -> Session { Session.start([Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }, Rect { x: -1200.0, y: 100.0, w: 1200.0, h: 900.0 }], [], at(500.0, 400.0), .Picture) }
+
+test "a selection goes across displays" {
+    let s = two()
+    drag(mut s, at(-300.0, 300.0), at(200.0, 600.0))
+    assert s.area() == Rect { x: -300.0, y: 300.0, w: 500.0, h: 300.0 }
+}
+
+test "a click on an empty place takes its display, and F takes one and then all" {
+    let s = two()
+    drag(mut s, at(-600.0, 500.0), at(-600.0, 500.0))
+    assert s.area() == Rect { x: -1200.0, y: 100.0, w: 1200.0, h: 900.0 }
+    s = two()
+    let _ = s.key("f")
+    assert s.area() == Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }
+    let _ = s.key("f")
+    assert s.area() == Rect { x: -1200.0, y: 0.0, w: 2200.0, h: 1000.0 }
+}
+
+test "the bar is never cut between two displays" {
+    for to in [at(200.0, 600.0), at(5.0, 795.0), at(-5.0, 995.0), at(990.0, 790.0)] {
+        let s = two()
+        drag(mut s, at(-300.0, 300.0), to)
+        let on = [d for d in s.displays if d.intersect(s.bar()) == s.bar()]
+        assert on.len() == 1
+    }
 }

@@ -33,14 +33,15 @@ pub fn bar_width() -> f64 {
     w
 }
 
-/// Where the bar goes: below the selection, above it when there is no room, and else inside of it.
+/// Where the bar goes: below the selection, above it when there is no room, and else inside of it. All of it is on the display with the lower right corner.
 pub fn Session.bar(s: Session) -> Rect {
     let area = s.area()
     let w = bar_width()
     let below = area.bottom() + AWAY
     let above = area.y - AWAY - BAR_HEIGHT
-    let y = if below + BAR_HEIGHT <= s.screen.bottom() { below } else if above >= s.screen.y { above } else { area.bottom() - AWAY - BAR_HEIGHT }
-    Rect { x: area.right() - w, y, w, h: BAR_HEIGHT }.keep_in(s.screen)
+    let home = s.display_at(Point { x: area.right() - 1.0, y: area.bottom() - 1.0 })
+    let y = if below + BAR_HEIGHT <= home.bottom() { below } else if above >= home.y { above } else { area.bottom() - AWAY - BAR_HEIGHT }
+    Rect { x: area.right() - w, y, w, h: BAR_HEIGHT }.keep_in(home)
 }
 
 /// Each button with its place on the screen.

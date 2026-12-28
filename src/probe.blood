@@ -30,7 +30,7 @@ fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
     let .Some(picture) = back.picture() else { return false }
     defer shotato.Mac.release_cf(picture)
 
-    let s = shotato.Session.start(shotato.Size { w: screen.w, h: screen.h }, [], at(0.0, 0.0), .Picture)
+    let s = shotato.Session.start([screen], [], at(0.0, 0.0), .Picture)
     drag(mut s, at(100.0, 80.0), at(690.0, 430.0))
     drag(mut s, at(420.0, 330.0), at(230.0, 215.0))
     let _ = s.push(.Paint { index: 3 })
@@ -55,7 +55,7 @@ fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
     let _ = s.key("n")
     for p in [at(600.0, 110.0), at(640.0, 110.0), at(660.0, 150.0)] { drag(mut s, p, p) }
 
-    let .Some(done) = shotato.finish(picture, s, 2.0) else { return false }
+    let .Some(done) = shotato.finish([shotato.Photo { picture, area: screen, scale: 2.0 }], s) else { return false }
     defer shotato.Mac.release_cf(done)
     let .Some(c) = shotato.Canvas.open(screen, 2.0, .None) else { return false }
     defer c.close()

@@ -61,7 +61,11 @@ pub enum Purpose {
 
 @derive(Eq, Show)
 pub struct Session {
+    /// The displays, in the places that they have beside each other.
+    pub displays: Vec<Rect>
+    /// The rectangle around all of them.
     pub screen: Rect
+    pub pointer: Point
     /// Windows, the one in front first.
     pub windows: Vec<Rect>
     pub stage: Stage
@@ -86,14 +90,28 @@ priv const CLICK: f64 = 4.0
 /// How far from a corner or a side a press still takes hold of it.
 priv const HOLD: f64 = 9.0
 
-pub fn Session.start(screen: Size, move windows: Vec<Rect>, pointer: Point, purpose: Purpose) -> Session {
-    Session { purpose, screen: Rect { x: 0.0, y: 0.0, w: screen.w, h: screen.h }, windows, stage: .Choosing { pointer } }
+pub fn Session.start(move displays: Vec<Rect>, move windows: Vec<Rect>, pointer: Point, purpose: Purpose) -> Session {
+    let screen = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    for d in displays { screen = screen.join(d) }
+    Session { displays, screen, pointer, purpose, windows, stage: .Choosing { pointer } }
 }
 
-/// The window below `p`, without the parts that are off the screen, or the whole screen.
+/// The display with `p` on it, or the nearest one.
+pub fn Session.display_at(s: Session, p: Point) -> Rect {
+    let best = s.screen
+    let far = std.f64.INFINITY
+    for d in s.displays {
+        if d.contains(p) { return d }
+        let away = d.nearest(p).distance(p)
+        if away < far { best = d; far = away }
+    }
+    best
+}
+
+/// The window below `p`, without the parts that are off the screen, or else the whole display.
 pub fn Session.window_at(s: Session, p: Point) -> Rect {
     for w in s.windows { if w.contains(p) { return w.intersect(s.screen) } }
-    s.screen
+    s.display_at(p)
 }
 
 /// What to show as selected, also before there is a selection.
@@ -113,6 +131,7 @@ pub fn Session.paint_now(s: Session) -> u64 { if s.tool == .Hide { s.cover } els
 pub fn Session.color(s: Session) -> Color { PAINTS[s.paint_now()] }
 
 pub fn Session.press(mut s: Session, p: Point) -> Action {
+    s.pointer = p
     let .Ready { area } = s.stage else {
         s.stage = .Selecting { from: p, to: p }
         return .Redraw
@@ -150,6 +169,7 @@ pub fn Session.press(mut s: Session, p: Point) -> Action {
 
 /// The pointer is at `p`, with its button down or not. `straight` keeps arrows on whole angles and makes boxes square.
 pub fn Session.move_to(mut s: Session, p: Point, straight: bool) -> Action {
+    s.pointer = p
     let area = match s.stage {
         .Choosing { .. } => {
             s.stage = .Choosing { pointer: p }
@@ -226,10 +246,11 @@ pub fn Session.release(mut s: Session, p: Point) -> Action {
     .Redraw
 }
 
-/// Takes the whole screen.
+/// Takes the whole display with the pointer. Once it's taken, all displays.
 pub fn Session.take_all(mut s: Session) -> Action {
     if !s.marks.is_empty() { return .Redraw }
-    s.stage = .Ready { area: s.screen }
+    let one = s.display_at(s.pointer)
+    s.stage = .Ready { area: if s.stage == (Stage.Ready { area: one }) { s.screen } else { one } }
     s.selected()
 }
 

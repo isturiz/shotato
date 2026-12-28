@@ -38,8 +38,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } {
 
 /// Takes a picture that nobody sees. The first one makes macOS ask whether Shotato may see the screen by itself, and it should do that before a capture covers the question. It also makes the next one faster.
 priv fn warm_up() needs { Everything, std.Unsafe } {
-    let .Some((display, _)) = pointed_display() else { return }
-    if photograph(display) is .Some(p) { Mac.release_cf(p) }
+    for p in photograph(displays()) { Mac.release_cf(p.picture) }
 }
 
 /// Waits for an event and handles it. Says `false` when the app has to end.
@@ -79,21 +78,22 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
     }
 }
 
-/// Freezes the display with the pointer.
+/// Freezes all displays.
 priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running } {
     if !Screens.may_capture() {
         let _ = Screens.ask_to_capture()
         return
     }
-    let .Some((display, pointer)) = pointed_display() else { return }
-    let windows = windows_on(display)
-    let .Some(photo) = photograph(display) else {
+    let on = displays()
+    let around = windows()
+    let photos = photograph(on)
+    if photos.is_empty() {
         Desk.beep()
         return
     }
-    let session = Session.start(display.area.size(), move windows, pointer, purpose)
+    let session = Session.start([p.area for p in photos], move around, pointer(), purpose)
     if all { let _ = session.take_all() }
-    let o = Overlay.open(s.window_class, display, photo, move session)
+    let o = Overlay.open(s.window_class, on, photos, move session)
     o.show()
     s.capture = .Some(move o)
 }
@@ -147,7 +147,7 @@ priv fn deliver(mut o: Overlay, action: Action) -> bool needs { Running } {
 }
 
 priv fn State.open_past(mut s: State) needs { Running } {
-    let .Some((display, _)) = pointed_display() else { return }
+    let .Some(display) = pointed_display() else { return }
     let g = Gallery.open(s.window_class, display, past(), s.spanish)
     g.show()
     s.past = .Some(move g)
