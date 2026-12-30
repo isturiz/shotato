@@ -39,7 +39,7 @@ fn draw(path: str) -> bool needs { shotato.Mac, std.Unsafe } {
     let _ = s.key("b")
     drag(mut s, at(170.0, 268.0), at(420.0, 290.0))
     let _ = s.push(.Use { tool: .Text })
-    s.write(at(430.0, 325.0), "¡Mira esto!\nDos líneas", shotato.Size { w: 100.0, h: 48.0 })
+    s.write(at(430.0, 325.0), "Look at this!\nTwo lines", shotato.Size { w: 100.0, h: 48.0 })
     let _ = s.push(.Paint { index: 2 })
     let _ = s.key("o")
     drag(mut s, at(115.0, 335.0), at(178.0, 358.0))

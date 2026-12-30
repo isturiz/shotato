@@ -12,6 +12,7 @@ through `extern service`s.
 - `blood run shotato.probe.main -- FILE.png` draws a made-up capture, to see changes in how it looks.
 - The version of Shotato is written only in `package.blood`. It's an early alpha, so it stays in 0.1: each
   change to the app raises the last number, 0.1.1, 0.1.2 and so on. Another minor version is up to the user.
+- Pictures for the README have their text in English.
 - State lives in the main loop. A callback of macOS only posts an event for it (`tell`).
 - What can be decided without a screen goes in plain functions with tests. Calls to macOS stay thin.
 - Places are in points from the top left corner of the screen. Pixels appear only when a picture is made.
