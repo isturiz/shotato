@@ -4,12 +4,19 @@
 namespace shotato.bundle
 
 priv const NAME: str = "Shotato"
-priv const VERSION: str = "0.2.0"
 
-priv fn info_plist() -> str {
+/// What `package.blood` says, the only place with the version.
+priv fn version() -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text("package.blood")?.lines() {
+        if line.trim().starts_with("version: \"") { return line.split("\"")[1].clone() }
+    }
+    fail std.Malformed { at: 0 }
+}
+
+priv fn info_plist(version: str) -> str {
     let rows: Vec<(str, str)> = [
         ("CFBundleName", NAME), ("CFBundleDisplayName", NAME), ("CFBundleExecutable", NAME), ("CFBundleIdentifier", "io.github.isturiz.shotato")
-        ("CFBundleIconFile", NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", VERSION), ("CFBundleVersion", VERSION)
+        ("CFBundleIconFile", NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", version.clone()), ("CFBundleVersion", version.clone())
         ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSMinimumSystemVersion", "14.0")
         ("LSApplicationCategoryType", "public.app-category.graphics-design"), ("NSPrincipalClass", "NSApplication"), ("NSHumanReadableCopyright", "© 2026 Mauricio Istúriz")
     ]
@@ -34,7 +41,7 @@ priv fn step(program: str, args: Vec<str>) -> bool needs { std.sys.Process, std.
 }
 
 /// `blood run shotato.bundle.main -- [FOLDER]`, from the project's folder. The folder is `build` when none is given.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     let folder = if args.is_empty() { "build" } else { args[0].clone() }
     let app = "$folder/$NAME.app"
@@ -42,7 +49,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     std.sys.Fs.make_dir_all("$app/Contents/MacOS")?
     std.sys.Fs.make_dir_all("$app/Contents/Resources")?
     if !step(blood, ["build", "--release", "shotato.main", "-o", "$app/Contents/MacOS/$NAME"])? { return 1 }
-    std.sys.Fs.write("$app/Contents/Info.plist", std.bytes.of_str(info_plist()))?
+    std.sys.Fs.write("$app/Contents/Info.plist", std.bytes.of_str(info_plist(version()?)))?
     let icon = "$app/Contents/Resources/$NAME.icns"
     let drawn = provide { std.Unsafe } { provide { shotato.Mac } { shotato.write_icon(icon) } }
     if !drawn {
