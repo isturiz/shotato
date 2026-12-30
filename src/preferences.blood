@@ -5,6 +5,7 @@ pub struct Preferences {
     pub window: Obj
     priv login: Obj
     priv history: Obj
+    priv hand: Obj
     priv folder: Obj
     /// The buttons with the keys, one for each of `SHORTCUTS`.
     priv keys: Vec<Obj>
@@ -18,7 +19,7 @@ pub struct Preferences {
 pub struct Hearer { pub target: Obj, pub action: Selector }
 
 priv const WIDTH: f64 = 480.0
-priv const HEIGHT: f64 = 524.0
+priv const HEIGHT: f64 = 552.0
 priv const LEFT_EDGE: f64 = 24.0
 priv const ROW: f64 = 32.0
 
@@ -67,27 +68,28 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
 
     heading(window, if spanish { "General" } else { "General" }, 20.0)
     let login = checkbox(window, h, if spanish { "Abrir al iniciar sesión" } else { "Open at login" }, .OpenAtLogin, 46.0)
-    let history = checkbox(window, h, if spanish { "Guardar un historial con las últimas $KEPT capturas" } else { "Keep a history of the last $KEPT captures" }, .KeepHistory, 74.0)
-    let _ = button(window, h, if spanish { "Vaciar historial…" } else { "Empty History…" }, Command.EmptyPast.number(), Rect { x: LEFT_EDGE, y: 100.0, w: 150.0, h: 28.0 })
+    let hand = checkbox(window, h, if spanish { "Empezar con la última herramienta y su color" } else { "Start with the last tool and its color" }, .RememberHand, 74.0)
+    let history = checkbox(window, h, if spanish { "Guardar un historial con las últimas $KEPT capturas" } else { "Keep a history of the last $KEPT captures" }, .KeepHistory, 102.0)
+    let _ = button(window, h, if spanish { "Vaciar historial…" } else { "Empty History…" }, Command.EmptyPast.number(), Rect { x: LEFT_EDGE, y: 128.0, w: 150.0, h: 28.0 })
 
-    heading(window, if spanish { "Guardar las capturas en" } else { "Save captures in" }, 142.0)
-    let folder = note(window, "", Rect { x: LEFT_EDGE, y: 166.0, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
-    let _ = button(window, h, if spanish { "Elegir carpeta…" } else { "Choose Folder…" }, Command.ChooseFolder.number(), Rect { x: LEFT_EDGE, y: 188.0, w: 150.0, h: 28.0 })
-    let _ = button(window, h, if spanish { "Usar la de macOS" } else { "Use macOS Folder" }, Command.SystemFolder.number(), Rect { x: LEFT_EDGE + 158.0, y: 188.0, w: 160.0, h: 28.0 })
+    heading(window, if spanish { "Guardar las capturas en" } else { "Save captures in" }, 170.0)
+    let folder = note(window, "", Rect { x: LEFT_EDGE, y: 194.0, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
+    let _ = button(window, h, if spanish { "Elegir carpeta…" } else { "Choose Folder…" }, Command.ChooseFolder.number(), Rect { x: LEFT_EDGE, y: 216.0, w: 150.0, h: 28.0 })
+    let _ = button(window, h, if spanish { "Usar la de macOS" } else { "Use macOS Folder" }, Command.SystemFolder.number(), Rect { x: LEFT_EDGE + 158.0, y: 216.0, w: 160.0, h: 28.0 })
 
-    heading(window, if spanish { "Atajos" } else { "Shortcuts" }, 232.0)
+    heading(window, if spanish { "Atajos" } else { "Shortcuts" }, 260.0)
     let keys: Vec<Obj> = []
     for i in 0..SHORTCUTS.len() {
-        let y = 256.0 + i.to_f64() * ROW
+        let y = 284.0 + i.to_f64() * ROW
         let label = Desk.label(Desk.label_class(), ns(SHORTCUTS[i].title(spanish)))
         place(window, label, Rect { x: LEFT_EDGE, y: y + 5.0, w: 250.0, h: 18.0 })
         keys.push(button(window, h, "", NEW_KEYS + SHORTCUTS[i].number(), Rect { x: WIDTH - LEFT_EDGE - 170.0, y, w: 170.0, h: 28.0 }))
     }
-    let under = 256.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
+    let under = 284.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
     let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: LEFT_EDGE, y: under, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
     let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: LEFT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
 
-    let p = Preferences { window, login, history, folder, keys, spanish }
+    let p = Preferences { window, login, history, hand, folder, keys, spanish }
     p.refresh(s, [])
     p
 }
@@ -96,6 +98,7 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
 pub fn Preferences.refresh(p: Preferences, s: Settings, refused: Vec<Command>) needs { Mac, Desk } {
     Desk.set_checked(p.login, if opens_at_login() { 1 } else { 0 })
     Desk.set_checked(p.history, if s.keeps_history { 1 } else { 0 })
+    Desk.set_checked(p.hand, if s.remembers_hand { 1 } else { 0 })
     Desk.set_text(p.folder, ns(match s.folder {
         .Some(path) => path.clone()
         .None => "${system_folder()}  ·  macOS"

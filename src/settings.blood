@@ -18,15 +18,21 @@ pub struct Settings {
     pub keeps_history: bool
     /// Where to save pictures. `None` for where macOS puts its own.
     pub folder: Option<str>
+    /// Whether a capture starts with what the last one was drawn with.
+    pub remembers_hand: bool
+    pub hand: Hand
 }
 
-/// The keys at the start, all with Option and Shift.
+/// The keys at the start, all with Command and Shift.
 pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
     let keys: [(u32, str); 6] = [(7, "X"), (3, "F"), (1, "S"), (2, "D"), (17, "T"), (4, "H")]
-    [Option.Some(Shortcut { code: k.0, flags: OPTION | SHIFT, name: k.1.clone() }) for k in keys]
+    [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT, name: k.1.clone() }) for k in keys]
 }
 
-pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None } }
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND } }
+
+/// What the next capture starts with.
+pub fn Settings.next_hand(s: Settings) -> Hand { if s.remembers_hand { s.hand } else { FIRST_HAND } }
 
 pub fn Settings.shortcut(s: Settings, c: Command) -> Option<Shortcut> {
     for i in 0..SHORTCUTS.len() { if SHORTCUTS[i] == c { return s.shortcuts[i].clone() } }
@@ -112,6 +118,20 @@ pub fn read_shortcut(text: str) -> Option<Option<Shortcut>> {
     if k.is_good() { .Some(.Some(k)) } else { .None }
 }
 
+/// Written as `tool:paint:cover`, with the key of the tool.
+pub fn write_hand(h: Hand) -> str { "${h.tool.key()}:${h.paint}:${h.cover}" }
+
+/// `None` when it isn't one that `write_hand` wrote.
+pub fn read_hand(text: str) -> Option<Hand> {
+    let parts = text.split(":")
+    if parts.len() != 3 { return .None }
+    let paint = std.num.parse_u64(parts[1]) ?? PAINTS.len()
+    let cover = std.num.parse_u64(parts[2]) ?? PAINTS.len()
+    if paint >= PAINTS.len() || cover >= PAINTS.len() { return .None }
+    for tool in TOOLS { if tool != .Move && tool.key() == parts[0] { return .Some(Hand { tool, paint, cover }) } }
+    .None
+}
+
 // Where macOS keeps them
 
 priv fn Command.setting(c: Command) -> str {
@@ -132,6 +152,8 @@ pub fn Settings.load(store: Obj) -> Settings needs { Mac, Desk } {
     s.shortcuts = move keys
     if Desk.setting(store, ns("keepsHistory")) is .Some(on) { s.keeps_history = text_of(on) != "0" }
     if Desk.setting(store, ns("folder")) is .Some(path) && !text_of(path).is_empty() { s.folder = .Some(text_of(path)) }
+    if Desk.setting(store, ns("remembersHand")) is .Some(on) { s.remembers_hand = text_of(on) != "0" }
+    if Desk.setting(store, ns("hand")) is .Some(text) && read_hand(text_of(text)) is .Some(h) { s.hand = h }
     s
 }
 
@@ -139,7 +161,12 @@ pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
     for i in 0..SHORTCUTS.len() { Desk.set_setting(store, ns(write_shortcut(s.shortcuts[i])), ns(SHORTCUTS[i].setting())) }
     Desk.set_setting(store, ns(if s.keeps_history { "1" } else { "0" }), ns("keepsHistory"))
     Desk.set_setting(store, ns(s.folder.clone() ?? ""), ns("folder"))
+    Desk.set_setting(store, ns(if s.remembers_hand { "1" } else { "0" }), ns("remembersHand"))
+    s.save_hand(store)
 }
+
+/// Only the hand, which changes during captures and not in the settings.
+pub fn Settings.save_hand(s: Settings, store: Obj) needs { Mac, Desk } { Desk.set_setting(store, ns(write_hand(s.hand)), ns("hand")) }
 
 /// Where this app keeps its settings.
 pub fn own_store() -> Obj needs { Desk } { Desk.standard_defaults(Desk.defaults_class()) }

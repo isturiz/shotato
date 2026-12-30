@@ -21,6 +21,9 @@ extern service Stage {
     @objc("cacheDisplayInRect:toBitmapImageRep:") fn copy_view(v: shotato.Obj, move area: shotato.Rect, to: shotato.Obj)
     @objc("representationUsingType:properties:") fn as_file(r: shotato.Obj, kind: u64, how: shotato.Obj) -> shotato.Obj
     @objc("bounds") fn bounds(v: shotato.Obj) -> shotato.Rect
+    @objc_class("NSAppearance") fn look_class() -> shotato.Obj
+    @objc("appearanceNamed:") fn look(cls: shotato.Obj, name: shotato.Obj) -> Option<shotato.Obj>
+    @objc("setAppearance:") fn set_look(w: shotato.Obj, look: Option<shotato.Obj>)
     @objc("title") fn title(o: shotato.Obj) -> shotato.Obj
     @objc("performClick:") fn click(o: shotato.Obj, sender: Option<shotato.Obj>)
     @objc("mainMenu") fn main_menu(app: shotato.Obj) -> Option<shotato.Obj>
@@ -247,16 +250,20 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     defer shotato.Desk.forget_settings(store, name)
     let wrong = expect(shotato.Settings.load(store) == shotato.Settings.first(), "without settings, those of the start are used")
     let s = shotato.Settings.first()
-    s.assign(.Portion, .Some(shotato.Shortcut { code: 7, flags: shotato.COMMAND | shotato.SHIFT, name: "X" }))
+    s.assign(.Portion, .Some(shotato.Shortcut { code: 7, flags: shotato.OPTION | shotato.SHIFT, name: "X" }))
     s.assign(.Past, .None)
     s.keeps_history = false
     s.folder = .Some("/tmp/Mis capturas")
+    s.remembers_hand = false
     s.save(store)
     wrong += expect(shotato.Settings.load(store) == s, "settings are kept")
+    s.hand = shotato.Hand { tool: .Box, paint: 3, cover: 5 }
+    s.save_hand(store)
+    wrong += expect(shotato.Settings.load(store) == s, "the last tool and its colors are kept")
 
     let h = shotato.make_hearer()
     let p = shotato.Preferences.open(h, s, false)
-    wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⇧⌘X" && shotato.text_of(Stage.title(p.keys[5])) == "—", "the window shows the shortcuts")
+    wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⌥⇧X" && shotato.text_of(Stage.title(p.keys[5])) == "—", "the window shows the shortcuts")
     Stage.click(p.keys[1], .None)
     let asked: Option<i64> = .None
     for _ in 0..50 {
@@ -269,6 +276,8 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     wrong += expect(shotato.text_of(Stage.title(p.keys[0])).contains("⚠") && shotato.text_of(Stage.title(p.keys[1])) == "Press the keys…", "it says which keys are refused, and which are awaited")
     p.waiting = .None
     p.refresh(shotato.Settings { folder: .Some("/Users/you/Pictures/Captures"), ..shotato.Settings.first() }, [])
+    // The picture for the README is a light one, also when macOS is dark.
+    Stage.set_look(p.window, Stage.look(Stage.look_class(), shotato.ns("NSAppearanceNameAqua")))
     let view = shotato.Desk.content(p.window)
     let copy = Stage.new_copy(view, Stage.bounds(view))
     Stage.copy_view(view, Stage.bounds(view), copy)

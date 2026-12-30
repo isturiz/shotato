@@ -240,6 +240,7 @@ pub enum Command {
     // In the settings
     OpenAtLogin
     KeepHistory
+    RememberHand
     ChooseFolder
     SystemFolder
     FirstShortcuts
@@ -255,9 +256,9 @@ pub enum Command {
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 21] = [
+pub const COMMANDS: [Command; 22] = [
     .Portion, .Everything, .Quick, .Scroll, .Words, .Past, .EmptyPast, .Preferences, .About, .Quit
-    .OpenAtLogin, .KeepHistory, .ChooseFolder, .SystemFolder, .FirstShortcuts
+    .OpenAtLogin, .KeepHistory, .RememberHand, .ChooseFolder, .SystemFolder, .FirstShortcuts
     .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish
 ]
 

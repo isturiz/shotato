@@ -13,6 +13,19 @@ pub fn Tool.key(t: Tool) -> str {
     }
 }
 
+/// What one draws with, which the next capture can start with.
+@derive(Copy, Eq, Show)
+pub struct Hand {
+    /// Never the one to move, which draws nothing.
+    pub tool: Tool
+    /// The color for marks, as its place in `PAINTS`.
+    pub paint: u64
+    /// The color to hide things with, which is remembered apart.
+    pub cover: u64
+}
+
+pub const FIRST_HAND: Hand = Hand { tool: .Arrow, paint: 0, cover: 4 }
+
 @derive(Copy, Eq, Show)
 pub enum Button { Use { tool: Tool }, Paint { index: u64 }, Undo, Read, Scroll, Pin, Save, Copy, Close }
 
@@ -77,11 +90,8 @@ pub struct Session {
     pub stage: Stage
     pub purpose: Purpose = .Picture
     pub drag: Drag = .Idle
-    pub tool: Tool = .Arrow
-    /// The color for marks, as its place in `PAINTS`.
-    pub paint: u64 = 0
-    /// The color to hide things with, which is remembered apart.
-    pub cover: u64 = 4
+    pub tool: Tool
+    pub hand: Hand
     pub marks: Vec<Mark> = []
     /// The mark that was clicked with the tool to move, as its place in `marks`.
     pub chosen: Option<u64> = .None
@@ -96,10 +106,10 @@ priv const CLICK: f64 = 4.0
 /// How far from a corner or a side a press still takes hold of it.
 priv const HOLD: f64 = 9.0
 
-pub fn Session.start(move displays: Vec<Rect>, move windows: Vec<Rect>, pointer: Point, purpose: Purpose) -> Session {
+pub fn Session.start(move displays: Vec<Rect>, move windows: Vec<Rect>, pointer: Point, purpose: Purpose, hand: Hand = FIRST_HAND) -> Session {
     let screen = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     for d in displays { screen = screen.join(d) }
-    Session { displays, screen, pointer, purpose, windows, stage: .Choosing { pointer } }
+    Session { displays, screen, pointer, purpose, windows, stage: .Choosing { pointer }, tool: hand.tool, hand }
 }
 
 /// The display with `p` on it, or the nearest one.
@@ -132,7 +142,7 @@ pub fn Session.area(s: Session) -> Rect {
 pub fn Session.is_ready(s: Session) -> bool { s.stage is .Ready { .. } }
 
 /// The color of the tool in use, as its place in `PAINTS`.
-pub fn Session.paint_now(s: Session) -> u64 { if s.tool == .Hide { s.cover } else { s.paint } }
+pub fn Session.paint_now(s: Session) -> u64 { if s.tool == .Hide { s.hand.cover } else { s.hand.paint } }
 
 pub fn Session.color(s: Session) -> Color { PAINTS[s.paint_now()] }
 
@@ -334,6 +344,7 @@ pub fn Session.push(mut s: Session, b: Button) -> Action {
     match b {
         .Use { tool } => {
             s.tool = tool
+            if tool != .Move { s.hand.tool = tool }
             s.chosen = .None
             .Redraw
         }
@@ -342,7 +353,7 @@ pub fn Session.push(mut s: Session, b: Button) -> Action {
                 s.remember()
                 s.marks[i].color = PAINTS[index]
             }
-            if s.tool == .Hide { s.cover = index } else { s.paint = index }
+            if s.tool == .Hide { s.hand.cover = index } else { s.hand.paint = index }
             .Redraw
         }
         .Undo => { s.undo(); .Redraw }
@@ -360,6 +371,7 @@ pub fn Session.push(mut s: Session, b: Button) -> Action {
 pub fn Session.key(mut s: Session, key: str) -> Option<Action> {
     if key == "f" { return .Some(s.take_all()) }
     if !s.is_ready() { return .None }
+    if key == "s" { return .Some(s.push(.Use { tool: .Move })) }
     for tool in TOOLS { if tool.key() == key { return .Some(s.push(.Use { tool })) } }
     .None
 }

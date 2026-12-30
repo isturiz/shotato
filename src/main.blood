@@ -102,7 +102,7 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Cancel => { s.cancel(); return }
         .Finish => { s.finish_scroll(); return }
         .PinCopy | .PinSave | .PinClose | .PinCloseAll => { s.obey_pin(command); return }
-        .OpenAtLogin | .KeepHistory | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
+        .OpenAtLogin | .KeepHistory | .RememberHand | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
         _ => {}
     }
     // The shortcut to scroll ends it too. Nothing else begins until what is open ends.
@@ -143,6 +143,7 @@ priv fn State.change(mut s: State, command: Command) needs { Running } {
     match command {
         .OpenAtLogin => if !toggle_login() { Desk.beep() }
         .KeepHistory => { s.settings.keeps_history = !s.settings.keeps_history }
+        .RememberHand => { s.settings.remembers_hand = !s.settings.remembers_hand }
         .ChooseFolder => if choose_folder() is .Some(path) { s.settings.folder = .Some(path) }
         .SystemFolder => { s.settings.folder = .None }
         .FirstShortcuts => { s.settings.shortcuts = first_shortcuts() }
@@ -214,7 +215,7 @@ priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running }
         Desk.beep()
         return
     }
-    let session = Session.start([p.area for p in photos], move around, pointer(), purpose)
+    let session = Session.start([p.area for p in photos], move around, pointer(), purpose, s.settings.next_hand())
     if all { let _ = session.take_all() }
     let o = Overlay.open(s.window_class, on, photos, move session)
     o.show()
@@ -238,6 +239,7 @@ priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
         s.capture = .Some(move o)
         return false
     }
+    s.remember_hand(o.session.hand)
     match action {
         .Redraw | .Write { .. } => { o.redraw(); s.capture = .Some(move o) }
         .Close => o.close()
@@ -266,6 +268,13 @@ priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
         }
     }
     true
+}
+
+/// Keeps the tool and the colors for the next capture, as soon as they change: it doesn't matter how this one ends.
+priv fn State.remember_hand(mut s: State, h: Hand) needs { Running } {
+    if !s.settings.remembers_hand || h == s.settings.hand { return }
+    s.settings.hand = h
+    s.settings.save_hand(own_store())
 }
 
 /// Does what the user wants with the finished picture, and closes the capture. Says `false`, and leaves it open, when that fails.
@@ -529,6 +538,6 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .PinSave => if spanish { "Guardar" } else { "Save" }
         .PinClose => if spanish { "Cerrar" } else { "Close" }
         .PinCloseAll => if spanish { "Cerrar todas las fijadas" } else { "Close All Pinned" }
-        .EmptyPast | .OpenAtLogin | .KeepHistory | .ChooseFolder | .SystemFolder | .FirstShortcuts | .Cancel | .Finish => ""
+        .EmptyPast | .OpenAtLogin | .KeepHistory | .RememberHand | .ChooseFolder | .SystemFolder | .FirstShortcuts | .Cancel | .Finish => ""
     }
 }

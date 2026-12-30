@@ -164,6 +164,24 @@ test "hiding has a color of its own" {
     assert s.color() == PAINTS[3]
 }
 
+test "the next capture draws as the last one did" {
+    let s = ready()
+    let _ = s.key("b")
+    let _ = s.push(.Paint { index: 5 })
+    let _ = s.key("r")
+    let _ = s.push(.Paint { index: 3 })
+    // To move what was drawn isn't to draw.
+    let _ = s.key("s")
+    assert s.tool == .Move && s.hand == Hand { tool: .Box, paint: 3, cover: 5 }
+    let next = Session.start([s.screen], [], at(0.0, 0.0), .Picture, s.hand)
+    assert next.tool == .Box && next.color() == PAINTS[3]
+    let _ = next.take_all()
+    drag(mut next, at(300.0, 300.0), at(400.0, 380.0))
+    assert next.marks[0] == Mark { shape: .Box { area: Rect { x: 300.0, y: 300.0, w: 100.0, h: 80.0 } }, color: PAINTS[3] }
+    let _ = next.key("b")
+    assert next.color() == WHITE
+}
+
 test "a capture for its words ends with the selection" {
     let s = begin()
     s.purpose = .Words

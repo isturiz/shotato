@@ -12,12 +12,12 @@ It lives in the menu bar, and these work from any app:
 
 | Shortcut | |
 |---|---|
-| `⌥⇧X` | captures a portion: drag to select it, or click to take the window below the pointer |
-| `⌥⇧F` | captures the whole screen |
-| `⌥⇧S` | captures a portion and copies it at once |
-| `⌥⇧D` | captures a page that is longer than the screen, while you scroll it |
-| `⌥⇧T` | copies the text in a portion of the screen |
-| `⌥⇧H` | shows the history |
+| `⇧⌘X` | captures a portion: drag to select it, or click to take the window below the pointer |
+| `⇧⌘F` | captures the whole screen |
+| `⇧⌘S` | captures a portion and copies it at once |
+| `⇧⌘D` | captures a page that is longer than the screen, while you scroll it |
+| `⇧⌘T` | copies the text in a portion of the screen |
+| `⇧⌘H` | shows the history |
 
 All of them can be changed in the settings.
 
@@ -26,13 +26,16 @@ at any time, and so does a right click.
 
 | Key | Tool | |
 |---|---|---|
-| `V` | Move | moves a mark, or the selection; `⌫` removes the mark and a color paints it |
+| `V` `S` | Move | moves a mark, or the selection; `⌫` removes the mark and a color paints it |
 | `A` `L` | Arrow, line | `Shift` keeps them on whole angles |
 | `R` `O` | Box, oval | `Shift` makes them square or round |
 | `P` `M` | Pen, marker | `Shift` makes them straight |
 | `T` | Text | `Return` ends it, `Shift Return` starts a new line |
 | `N` | Number | counts by itself |
 | `B` | Hide | covers with one color, so nothing below it is left in the picture |
+
+A capture starts with the tool and the color that you drew with last, also after you quit Shotato. The
+settings can turn that off, and then it's always a red arrow.
 
 | Key | |
 |---|---|
@@ -48,7 +51,7 @@ A window is taken as it's seen, with what covers it.
 
 ## Long pages
 
-Press `⌥⇧D` and select the part of the window that moves, or use the button in the tool bar. Then scroll
+Press `⇧⌘D` and select the part of the window that moves, or use the button in the tool bar. Then scroll
 the page down, without haste. A panel shows how tall the picture is by now, and says when you go too fast:
 scroll back up a little and it goes on. `Return` copies the result.
 

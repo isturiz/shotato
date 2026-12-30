@@ -27,7 +27,7 @@ test "Carbon gets the same keys" {
 
 test "two commands never share their keys" {
     let s = Settings.first()
-    let x = keys(7, OPTION | SHIFT, "X")
+    let x = keys(7, COMMAND | SHIFT, "X")
     assert s.owner(x) == .Some(.Portion)
     s.assign(.Past, .Some(x.clone()))
     assert s.shortcut(.Past) == .Some(x.clone())
@@ -39,6 +39,25 @@ test "two commands never share their keys" {
     let t = s.shortcut(.Words)
     s.assign(.Words, t)
     assert s.shortcut(.Words) == t
+}
+
+test "the hand is read back as it was, and what isn't one is refused" {
+    for tool in TOOLS { if tool != .Move {
+        let h = Hand { tool, paint: 5, cover: 0 }
+        assert read_hand(write_hand(h)) == .Some(h)
+    } }
+    assert write_hand(FIRST_HAND) == "a:0:4"
+    // The one to move draws nothing, and there are six colors.
+    for text in ["", "r", "r:1", "v:0:4", "q:0:4", "r:6:4", "r:0:6", "r:-1:4", "r:0:4:1"] { assert read_hand(text) is .None }
+}
+
+test "a capture starts with the last hand, unless the user doesn't want it" {
+    let s = Settings.first()
+    assert s.next_hand() == FIRST_HAND
+    s.hand = Hand { tool: .Box, paint: 3, cover: 5 }
+    assert s.next_hand() == s.hand
+    s.remembers_hand = false
+    assert s.next_hand() == FIRST_HAND
 }
 
 test "keys have names, also those that type nothing" {
