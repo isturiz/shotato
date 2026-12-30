@@ -200,6 +200,10 @@ pub extern service Desk {
     @objc("setObject:forKey:") fn set_setting(d: Obj, value: Obj, key: Obj)
     @objc("removePersistentDomainForName:") fn forget_settings(d: Obj, name: Obj)
     @objc("stringForKey:") fn setting(d: Obj, key: Obj) -> Option<Obj>
+    @objc_class("NSURL") fn url_class() -> Obj
+    @objc("fileURLWithPath:") fn file_url(cls: Obj, path: Obj) -> Obj
+    fn open_sound(url: Obj, mut id: u32) -> i32 = "AudioServicesCreateSystemSoundID"
+    fn play_sound(id: u32) = "AudioServicesPlaySystemSound"
     @objc("stringByExpandingTildeInPath") fn full_path(s: Obj) -> Obj
     @objc_class("NSDateFormatter") fn date_format_class() -> Obj
     @objc("setDateFormat:") fn set_date_format(f: Obj, how: Obj)
@@ -229,6 +233,8 @@ pub enum Command {
     Everything
     /// Like `Portion`, but copies at once.
     Quick
+    /// Freezes the screen with the area of the last picture selected.
+    Last
     /// Selects a portion, and then takes what is scrolled through it.
     Scroll
     Words
@@ -241,6 +247,7 @@ pub enum Command {
     OpenAtLogin
     KeepHistory
     RememberHand
+    PlaySounds
     ChooseFolder
     SystemFolder
     FirstShortcuts
@@ -256,9 +263,9 @@ pub enum Command {
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 22] = [
-    .Portion, .Everything, .Quick, .Scroll, .Words, .Past, .EmptyPast, .Preferences, .About, .Quit
-    .OpenAtLogin, .KeepHistory, .RememberHand, .ChooseFolder, .SystemFolder, .FirstShortcuts
+pub const COMMANDS: [Command; 24] = [
+    .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past, .EmptyPast, .Preferences, .About, .Quit
+    .OpenAtLogin, .KeepHistory, .RememberHand, .PlaySounds, .ChooseFolder, .SystemFolder, .FirstShortcuts
     .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish
 ]
 

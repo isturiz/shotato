@@ -15,6 +15,7 @@ It lives in the menu bar, and these work from any app:
 | `⇧⌘X` | captures a portion: drag to select it, or click to take the window below the pointer |
 | `⇧⌘F` | captures the whole screen |
 | `⇧⌘S` | captures a portion and copies it at once |
+| `⇧⌘L` | captures the area of the last picture again |
 | `⇧⌘D` | captures a page that is longer than the screen, while you scroll it |
 | `⇧⌘T` | copies the text in a portion of the screen |
 | `⇧⌘H` | shows the history |
@@ -40,6 +41,7 @@ settings can turn that off, and then it's always a red arrow.
 | Key | |
 |---|---|
 | `F` | selects the display with the pointer; again, all displays |
+| `R` | before you select something, takes the area of the last picture |
 | arrow keys | move the mark or the selection, faster with `Shift` |
 | `Return`, `⌘C` | copies the picture |
 | `⌘S` | saves it as a PNG where macOS puts its screenshots |
@@ -72,6 +74,12 @@ The last 50 captures that you copied or saved are kept. Go through them with the
 
 They are files in `~/Library/Application Support/Shotato/History`, a folder that only you can open. What
 was hidden in a capture is hidden there too. The settings can turn the history off, or empty it.
+
+## Sounds
+
+Shotato makes a short sound when it takes a picture, when it copies one from the history or a text, and
+when it deletes one. They are sounds of macOS, as loud as its alerts, and silent when *Play user interface
+sound effects* is off in System Settings. The settings of Shotato can turn them off too.
 
 ## Settings
 

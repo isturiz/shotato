@@ -9,7 +9,7 @@ pub const CONTROL: u64 = 0x40000
 pub const OPTION: u64 = 0x80000
 
 /// Shortcuts can be given to these.
-pub const SHORTCUTS: [Command; 6] = [.Portion, .Everything, .Quick, .Scroll, .Words, .Past]
+pub const SHORTCUTS: [Command; 7] = [.Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past]
 
 @derive(Eq, Show)
 pub struct Settings {
@@ -21,15 +21,18 @@ pub struct Settings {
     /// Whether a capture starts with what the last one was drawn with.
     pub remembers_hand: bool
     pub hand: Hand
+    pub plays_sounds: bool
+    /// Where the last picture was taken.
+    pub last_area: Option<Rect>
 }
 
 /// The keys at the start, all with Command and Shift.
 pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
-    let keys: [(u32, str); 6] = [(7, "X"), (3, "F"), (1, "S"), (2, "D"), (17, "T"), (4, "H")]
+    let keys: [(u32, str); 7] = [(7, "X"), (3, "F"), (1, "S"), (37, "L"), (2, "D"), (17, "T"), (4, "H")]
     [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT, name: k.1.clone() }) for k in keys]
 }
 
-pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND } }
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None } }
 
 /// What the next capture starts with.
 pub fn Settings.next_hand(s: Settings) -> Hand { if s.remembers_hand { s.hand } else { FIRST_HAND } }
@@ -53,6 +56,16 @@ pub fn Settings.assign(mut s: Settings, c: Command, k: Option<Shortcut>) {
         if SHORTCUTS[i] == c { keys[i] = k.clone() }
     }
     s.shortcuts = move keys
+}
+
+/// Leaves the commands at the places in `fresh` without keys when another command has the same ones.
+pub fn Settings.yield_keys(mut s: Settings, fresh: Vec<u64>) {
+    for i in fresh {
+        let .Some(k) = s.shortcuts[i] else { continue }
+        let taken = false
+        for j in 0..SHORTCUTS.len() { if j != i && s.shortcuts[j] is .Some(other) && other.code == k.code && other.flags == k.flags { taken = true } }
+        if taken { s.shortcuts[i] = .None }
+    }
 }
 
 /// Whether these keys can be a shortcut. A letter alone, or with Shift, would be lost for typing.
@@ -132,11 +145,24 @@ pub fn read_hand(text: str) -> Option<Hand> {
     .None
 }
 
+/// Written as `x:y:width:height`.
+pub fn write_area(r: Rect) -> str { "${r.x}:${r.y}:${r.w}:${r.h}" }
+
+/// `None` when it isn't one that `write_area` wrote.
+pub fn read_area(text: str) -> Option<Rect> {
+    let n: Vec<f64> = []
+    for part in text.split(":") { n.push(std.num.parse_f64(part) ?? std.f64.INFINITY) }
+    if n.len() != 4 { return .None }
+    for one in n { if !(one.abs() < 1.0e6) { return .None } }
+    let r = Rect { x: n[0], y: n[1], w: n[2], h: n[3] }
+    if r.is_empty() { .None } else { .Some(r) }
+}
+
 // Where macOS keeps them
 
 priv fn Command.setting(c: Command) -> str {
     match c {
-        .Portion => "shortcutPortion", .Everything => "shortcutFullScreen", .Quick => "shortcutQuick"
+        .Portion => "shortcutPortion", .Everything => "shortcutFullScreen", .Quick => "shortcutQuick", .Last => "shortcutLast"
         .Scroll => "shortcutScroll", .Words => "shortcutText", .Past => "shortcutHistory"
         _ => ""
     }
@@ -146,14 +172,19 @@ priv fn Command.setting(c: Command) -> str {
 pub fn Settings.load(store: Obj) -> Settings needs { Mac, Desk } {
     let s = Settings.first()
     let keys = first_shortcuts()
+    let fresh: Vec<u64> = []
     for i in 0..SHORTCUTS.len() {
-        if Desk.setting(store, ns(SHORTCUTS[i].setting())) is .Some(text) && read_shortcut(text_of(text)) is .Some(k) { keys[i] = k.clone() }
+        if Desk.setting(store, ns(SHORTCUTS[i].setting())) is .Some(text) && read_shortcut(text_of(text)) is .Some(k) { keys[i] = k.clone() } else { fresh.push(i) }
     }
     s.shortcuts = move keys
+    // A command that came with a new version doesn't take the keys that the user gave to another.
+    s.yield_keys(fresh)
     if Desk.setting(store, ns("keepsHistory")) is .Some(on) { s.keeps_history = text_of(on) != "0" }
     if Desk.setting(store, ns("folder")) is .Some(path) && !text_of(path).is_empty() { s.folder = .Some(text_of(path)) }
     if Desk.setting(store, ns("remembersHand")) is .Some(on) { s.remembers_hand = text_of(on) != "0" }
     if Desk.setting(store, ns("hand")) is .Some(text) && read_hand(text_of(text)) is .Some(h) { s.hand = h }
+    if Desk.setting(store, ns("playsSounds")) is .Some(on) { s.plays_sounds = text_of(on) != "0" }
+    if Desk.setting(store, ns("lastArea")) is .Some(text) { s.last_area = read_area(text_of(text)) }
     s
 }
 
@@ -162,11 +193,15 @@ pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
     Desk.set_setting(store, ns(if s.keeps_history { "1" } else { "0" }), ns("keepsHistory"))
     Desk.set_setting(store, ns(s.folder.clone() ?? ""), ns("folder"))
     Desk.set_setting(store, ns(if s.remembers_hand { "1" } else { "0" }), ns("remembersHand"))
+    Desk.set_setting(store, ns(if s.plays_sounds { "1" } else { "0" }), ns("playsSounds"))
     s.save_hand(store)
+    s.save_last_area(store)
 }
 
 /// Only the hand, which changes during captures and not in the settings.
 pub fn Settings.save_hand(s: Settings, store: Obj) needs { Mac, Desk } { Desk.set_setting(store, ns(write_hand(s.hand)), ns("hand")) }
+
+pub fn Settings.save_last_area(s: Settings, store: Obj) needs { Mac, Desk } { if s.last_area is .Some(r) { Desk.set_setting(store, ns(write_area(r)), ns("lastArea")) } }
 
 /// Where this app keeps its settings.
 pub fn own_store() -> Obj needs { Desk } { Desk.standard_defaults(Desk.defaults_class()) }

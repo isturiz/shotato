@@ -92,6 +92,8 @@ pub struct Session {
     pub drag: Drag = .Idle
     pub tool: Tool
     pub hand: Hand
+    /// Where the picture before this one was taken.
+    pub last: Option<Rect> = .None
     pub marks: Vec<Mark> = []
     /// The mark that was clicked with the tool to move, as its place in `marks`.
     pub chosen: Option<u64> = .None
@@ -270,6 +272,16 @@ pub fn Session.take_all(mut s: Session) -> Action {
     s.selected()
 }
 
+/// Takes the area of the picture before this one, or what of it is still on a display.
+pub fn Session.take_last(mut s: Session) -> Action {
+    let .Some(area) = s.last else { return .Redraw }
+    for d in s.displays { if !d.intersect(area).is_empty() {
+        s.stage = .Ready { area: area.intersect(s.screen) }
+        return s.selected()
+    } }
+    .Redraw
+}
+
 priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Scroll => .Scroll, .Picture => .Redraw } }
 
 /// Keeps the marks as they are, to come back to them. To be called before each change.
@@ -370,7 +382,7 @@ pub fn Session.push(mut s: Session, b: Button) -> Action {
 /// A key without Command. `None` when it means nothing here.
 pub fn Session.key(mut s: Session, key: str) -> Option<Action> {
     if key == "f" { return .Some(s.take_all()) }
-    if !s.is_ready() { return .None }
+    if !s.is_ready() { return if key == "r" && s.last.is_some() { .Some(s.take_last()) } else { .None } }
     if key == "s" { return .Some(s.push(.Use { tool: .Move })) }
     for tool in TOOLS { if tool.key() == key { return .Some(s.push(.Use { tool })) } }
     .None

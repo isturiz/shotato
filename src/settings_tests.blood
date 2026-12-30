@@ -60,6 +60,23 @@ test "a capture starts with the last hand, unless the user doesn't want it" {
     assert s.next_hand() == FIRST_HAND
 }
 
+test "an area is read back as it was, and what isn't one is refused" {
+    for r in [Rect { x: 540.21484375, y: 106.921875, w: 779.0, h: 525.10546875 }, Rect { x: -1200.0, y: 0.1, w: 1.0, h: 1.0 }] { assert read_area(write_area(r)) == .Some(r) }
+    for text in ["", "1:2:3", "1:2:3:4:5", "1:2:0:4", "1:2:-3:4", "x:2:3:4", "NaN:2:3:4", "1:2:inf:4", "1:2:1e300:4"] { assert read_area(text) is .None }
+}
+
+test "a new command doesn't take keys that another already has" {
+    let s = Settings.first()
+    let l = s.shortcut(.Last)
+    s.assign(.Past, l)
+    // As it is before the settings of `Last` are ever written.
+    for i in 0..SHORTCUTS.len() { if SHORTCUTS[i] == .Last { s.shortcuts[i] = l.clone(); s.yield_keys([i]) } }
+    assert s.shortcut(.Last) is .None && s.shortcut(.Past) == l
+    let free = Settings.first()
+    free.yield_keys([i for i in 0..SHORTCUTS.len()])
+    assert free == Settings.first()
+}
+
 test "keys have names, also those that type nothing" {
     assert key_name(7, "x") == "X"
     assert key_name(41, "ñ") == "Ñ"

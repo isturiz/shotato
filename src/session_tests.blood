@@ -182,6 +182,38 @@ test "the next capture draws as the last one did" {
     assert next.color() == WHITE
 }
 
+test "the last area can be taken again, before something is selected" {
+    let s = begin()
+    // Without one, it does nothing.
+    assert s.take_last() == .Redraw && !s.is_ready() && s.key("r") is .None
+    s.last = .Some(Rect { x: 200.0, y: 200.0, w: 400.0, h: 300.0 })
+    assert s.key("r") == .Some(.Redraw) && s.area() == ready().area()
+    // Now it's the key of the box.
+    s.last = .Some(Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 })
+    let _ = s.key("r")
+    assert s.tool == .Box && s.area() == ready().area()
+    let quick = begin()
+    quick.purpose = .Quick
+    quick.last = .Some(ready().area())
+    assert quick.key("r") == .Some(.Copy)
+}
+
+test "of the last area, only what is still on a display is taken" {
+    let s = begin()
+    s.last = .Some(Rect { x: 900.0, y: 700.0, w: 400.0, h: 300.0 })
+    let _ = s.take_last()
+    assert s.area() == Rect { x: 900.0, y: 700.0, w: 100.0, h: 100.0 }
+    s = begin()
+    s.last = .Some(Rect { x: -900.0, y: 100.0, w: 400.0, h: 300.0 })
+    let _ = s.take_last()
+    assert !s.is_ready()
+    // Between displays of different heights there is nothing to take either.
+    s = two()
+    s.last = .Some(Rect { x: 100.0, y: 850.0, w: 50.0, h: 50.0 })
+    let _ = s.take_last()
+    assert !s.is_ready()
+}
+
 test "a capture for its words ends with the selection" {
     let s = begin()
     s.purpose = .Words

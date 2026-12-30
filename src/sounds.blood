@@ -1,0 +1,35 @@
+/// Short sounds for what can't be seen, such as a picture that is on the clipboard now. They are those of macOS.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub enum Sound {
+    /// There is a new picture.
+    Taken
+    /// Something that was there before, or a text, is on the clipboard or in a file.
+    Copied
+    Removed
+}
+
+pub const SOUNDS: [Sound; 3] = [.Taken, .Copied, .Removed]
+
+pub fn Sound.file(s: Sound) -> str {
+    let system = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds"
+    match s {
+        .Taken => "$system/system/Screen Capture.aif"
+        .Copied => "/System/Library/Sounds/Pop.aiff"
+        .Removed => "$system/dock/drag to trash.aif"
+    }
+}
+
+/// The sounds, ready to be heard at once: one for each of `SOUNDS`, or `None` when macOS doesn't have it.
+pub struct Sounds { pub ids: Vec<Option<u32>> }
+
+pub fn Sounds.open() -> Sounds needs { Mac, Desk } { Sounds { ids: [open_sound(s.file()) for s in SOUNDS] } }
+
+priv fn open_sound(path: str) -> Option<u32> needs { Mac, Desk } {
+    let id: u32 = 0
+    if Desk.open_sound(Desk.file_url(Desk.url_class(), ns(path)), mut id) == 0 { .Some(id) } else { .None }
+}
+
+/// Doesn't wait for its end. macOS plays it as loud as its alerts, and not at all when the user doesn't want sounds for the interface.
+pub fn Sounds.play(all: Sounds, s: Sound) needs { Desk } { for i in 0..SOUNDS.len() { if SOUNDS[i] == s && all.ids[i] is .Some(id) { Desk.play_sound(id) } } }

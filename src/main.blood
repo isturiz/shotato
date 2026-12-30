@@ -9,6 +9,7 @@ priv struct State {
     window_class: Obj
     spanish: bool
     settings: Settings
+    sounds: Sounds
     hearer: Hearer
     /// The lines of the menu that have shortcuts.
     lines: Vec<(Command, Obj)>
@@ -35,7 +36,7 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } {
         let hearer = make_hearer()
         make_main_menu(hearer, spanish)
         let lines = add_menu(hearer, spanish)
-        let state = State { window_class: make_window_class(), spanish, settings: Settings.load(own_store()), hearer, lines, pin_menu: make_pin_menu(hearer, spanish) }
+        let state = State { window_class: make_window_class(), spanish, settings: Settings.load(own_store()), sounds: Sounds.open(), hearer, lines, pin_menu: make_pin_menu(hearer, spanish) }
         // Another app may have one of them.
         if !hear_shortcuts() || !state.use_shortcuts().is_empty() { Desk.beep() }
         if Screens.may_capture() { warm_up() } else { let _ = Screens.ask_to_capture() }
@@ -102,7 +103,7 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Cancel => { s.cancel(); return }
         .Finish => { s.finish_scroll(); return }
         .PinCopy | .PinSave | .PinClose | .PinCloseAll => { s.obey_pin(command); return }
-        .OpenAtLogin | .KeepHistory | .RememberHand | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
+        .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
         _ => {}
     }
     // The shortcut to scroll ends it too. Nothing else begins until what is open ends.
@@ -116,11 +117,12 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         if command == .Past { return }
     }
     match command {
-        .Portion => s.begin(.Picture, false)
-        .Everything => s.begin(.Picture, true)
-        .Quick => s.begin(.Quick, false)
-        .Scroll => s.begin(.Scroll, false)
-        .Words => s.begin(.Words, false)
+        .Portion => s.begin(.Picture, .Nothing)
+        .Everything => s.begin(.Picture, .All)
+        .Quick => s.begin(.Quick, .Nothing)
+        .Last => s.begin(.Picture, .Last)
+        .Scroll => s.begin(.Scroll, .Nothing)
+        .Words => s.begin(.Words, .Nothing)
         .Past => s.open_past()
         .EmptyPast => s.empty_past()
         .Preferences => s.open_preferences()
@@ -144,6 +146,7 @@ priv fn State.change(mut s: State, command: Command) needs { Running } {
         .OpenAtLogin => if !toggle_login() { Desk.beep() }
         .KeepHistory => { s.settings.keeps_history = !s.settings.keeps_history }
         .RememberHand => { s.settings.remembers_hand = !s.settings.remembers_hand }
+        .PlaySounds => { s.settings.plays_sounds = !s.settings.plays_sounds }
         .ChooseFolder => if choose_folder() is .Some(path) { s.settings.folder = .Some(path) }
         .SystemFolder => { s.settings.folder = .None }
         .FirstShortcuts => { s.settings.shortcuts = first_shortcuts() }
@@ -200,10 +203,21 @@ priv fn State.hear_keys(mut s: State, event: Obj) -> bool needs { Running } {
     true
 }
 
+priv fn State.play(s: State, sound: Sound) needs { Desk } { if s.settings.plays_sounds { s.sounds.play(sound) } }
+
 // Captures
 
+/// What is selected when a capture begins.
+@derive(Copy)
+priv enum Selected {
+    Nothing
+    All
+    /// The area of the last picture, or nothing when there is none.
+    Last
+}
+
 /// Freezes all displays.
-priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running } {
+priv fn State.begin(mut s: State, purpose: Purpose, selected: Selected) needs { Running } {
     if !Screens.may_capture() {
         let _ = Screens.ask_to_capture()
         return
@@ -216,7 +230,12 @@ priv fn State.begin(mut s: State, purpose: Purpose, all: bool) needs { Running }
         return
     }
     let session = Session.start([p.area for p in photos], move around, pointer(), purpose, s.settings.next_hand())
-    if all { let _ = session.take_all() }
+    session.last = s.settings.last_area
+    match selected {
+        .Nothing => {}
+        .All => { let _ = session.take_all() }
+        .Last => { let _ = session.take_last() }
+    }
     let o = Overlay.open(s.window_class, on, photos, move session)
     o.show()
     s.capture = .Some(move o)
@@ -256,6 +275,8 @@ priv fn State.hear_capture(mut s: State, event: Obj) -> bool needs { Running } {
                 return true
             }
             o.close()
+            s.remember_area(area)
+            s.play(.Taken)
             s.keep_picture(picture)
             s.pin(picture, name_now(), area)
         }
@@ -277,19 +298,28 @@ priv fn State.remember_hand(mut s: State, h: Hand) needs { Running } {
     s.settings.save_hand(own_store())
 }
 
+priv fn State.remember_area(mut s: State, area: Rect) needs { Running } {
+    if s.settings.last_area == .Some(area) { return }
+    s.settings.last_area = .Some(area)
+    s.settings.save_last_area(own_store())
+}
+
 /// Does what the user wants with the finished picture, and closes the capture. Says `false`, and leaves it open, when that fails.
-priv fn State.deliver(s: State, mut o: Overlay, action: Action) -> bool needs { Running } {
+priv fn State.deliver(mut s: State, mut o: Overlay, action: Action) -> bool needs { Running } {
     let .Some(picture) = o.finish() else { return false }
     defer Mac.release_cf(picture)
     if action == .Read {
         let text = read_text(picture)
         if text.is_empty() || !copy_text(text) { return false }
+        s.play(.Copied)
         o.close()
         return true
     }
     let .Some(data) = png(picture) else { return false }
     let name = name_now()
     if !(if action == .Save { save_png(data, name, s.settings.folder) } else { copy_png(data) }) { return false }
+    s.play(.Taken)
+    s.remember_area(o.session.area())
     o.close()
     if s.settings.keeps_history && !keep(picture, data, name) { Desk.beep() }
     true
@@ -329,6 +359,7 @@ priv fn State.finish_scroll(mut s: State) needs { Running } {
     let ok = if scroll.finish() is .Some(picture) {
         defer Mac.release_cf(picture)
         if png(picture) is .Some(data) && copy_png(data) {
+            s.play(.Taken)
             if s.settings.keeps_history && !keep(picture, data, name_now()) { Desk.beep() }
             true
         } else { false }
@@ -380,7 +411,7 @@ priv fn State.obey_pin(mut s: State, command: Command) needs { Running } {
         return
     }
     let ok = if png(s.pins[i].picture) is .Some(data) { if command == .PinSave { save_png(data, s.pins[i].name, s.settings.folder) } else { copy_png(data) } } else { false }
-    if !ok { Desk.beep() }
+    if ok { s.play(.Copied) } else { Desk.beep() }
 }
 
 // History
@@ -413,11 +444,16 @@ priv fn State.hear_past(mut s: State, event: Obj) -> bool needs { Running } {
         }
         (.Forget, .Some(name)) => {
             forget(name)
+            s.play(.Removed)
             g.drop_chosen()
             false
         }
     }
-    if done { g.close(); return true }
+    if done {
+        if wish != .Close { s.play(.Copied) }
+        g.close()
+        return true
+    }
     g.redraw()
     s.past = .Some(move g)
     true
@@ -435,7 +471,10 @@ priv fn State.empty_past(s: State) needs { Running } {
     } else {
         Question { title: "Empty the history?", details: "The captures in the history will be deleted. Those that you saved as files stay.", yes: "Empty", no: "Cancel" }
     }
-    if confirm(question) { forget_old(0) }
+    if confirm(question) {
+        forget_old(0)
+        s.play(.Removed)
+    }
 }
 
 /// Where a picture from the history is pinned: in the middle of the display with the pointer, as large as it was or as fits.
@@ -528,6 +567,7 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .Portion => if spanish { "Capturar una porción" } else { "Capture Portion" }
         .Everything => if spanish { "Capturar toda la pantalla" } else { "Capture Full Screen" }
         .Quick => if spanish { "Captura rápida" } else { "Quick Capture" }
+        .Last => if spanish { "Capturar la última área" } else { "Capture Last Area" }
         .Scroll => if spanish { "Captura con desplazamiento" } else { "Scrolling Capture" }
         .Words => if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }
         .Past => if spanish { "Historial" } else { "History" }
@@ -538,6 +578,6 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .PinSave => if spanish { "Guardar" } else { "Save" }
         .PinClose => if spanish { "Cerrar" } else { "Close" }
         .PinCloseAll => if spanish { "Cerrar todas las fijadas" } else { "Close All Pinned" }
-        .EmptyPast | .OpenAtLogin | .KeepHistory | .RememberHand | .ChooseFolder | .SystemFolder | .FirstShortcuts | .Cancel | .Finish => ""
+        .EmptyPast | .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts | .Cancel | .Finish => ""
     }
 }

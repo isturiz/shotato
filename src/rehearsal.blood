@@ -255,15 +255,18 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     s.keeps_history = false
     s.folder = .Some("/tmp/Mis capturas")
     s.remembers_hand = false
+    s.plays_sounds = false
     s.save(store)
     wrong += expect(shotato.Settings.load(store) == s, "settings are kept")
     s.hand = shotato.Hand { tool: .Box, paint: 3, cover: 5 }
     s.save_hand(store)
-    wrong += expect(shotato.Settings.load(store) == s, "the last tool and its colors are kept")
+    s.last_area = .Some(shotato.Rect { x: 540.21484375, y: -20.5, w: 779.0, h: 525.0 })
+    s.save_last_area(store)
+    wrong += expect(shotato.Settings.load(store) == s, "the last tool, its colors and the last area are kept")
 
     let h = shotato.make_hearer()
     let p = shotato.Preferences.open(h, s, false)
-    wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⌥⇧X" && shotato.text_of(Stage.title(p.keys[5])) == "—", "the window shows the shortcuts")
+    wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⌥⇧X" && shotato.text_of(Stage.title(p.keys[6])) == "—", "the window shows the shortcuts")
     Stage.click(p.keys[1], .None)
     let asked: Option<i64> = .None
     for _ in 0..50 {
@@ -283,6 +286,9 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     Stage.copy_view(view, Stage.bounds(view), copy)
     let _ = shotato.Mac.write_data(Stage.as_file(copy, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns("build/settings.png"), true)
     shotato.Desk.release(p.window)
+
+    let sounds = shotato.Sounds.open()
+    for i in 0..shotato.SOUNDS.len() { wrong += expect(sounds.ids[i].is_some(), "macOS has the sound ${shotato.SOUNDS[i].file()}") }
 
     shotato.make_main_menu(h, true)
     wrong + expect(Stage.main_menu(shotato.app()) is .Some(_), "there is a menu for pasting and closing")
