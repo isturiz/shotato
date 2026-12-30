@@ -83,7 +83,7 @@ Shotato never uses the network, and macOS reads text on your Mac.
 ## Build
 
 It needs macOS 14 or later, an Apple silicon Mac, the Xcode Command Line Tools and
-[Blood](https://github.com/anomalyco/blood) 0.0.25.
+[Blood](https://github.com/anomalyco/blood), in the version that `package.blood` names.
 
 ```sh
 blood pkg fetch

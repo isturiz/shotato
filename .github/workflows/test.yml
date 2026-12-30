@@ -1,0 +1,28 @@
+name: test
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Installs the version that package.blood pins.
+      - uses: anomalyco/blood/.github/actions/setup-blood@635fdfc3b31d20361847ba01d5da6d3fd8193937 # v0.0.27
+      - run: blood pkg fetch
+      - run: blood check src
+      - run: blood test src
+      - name: Build the app
+        run: |
+          blood run shotato.bundle.main
+          codesign --verify --strict build/Shotato.app
+      - run: blood run shotato.rehearsal.main
