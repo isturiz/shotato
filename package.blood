@@ -2,7 +2,7 @@ Package {
     name: "shotato"
     version: "0.1.2"
     src: "src"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
