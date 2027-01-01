@@ -15,6 +15,13 @@ priv struct Timing {
     decoded: i64, decoded_scale: i32, decoded_flags: u32, decoded_epoch: i64
 }
 
+/// A sound as Core Audio describes it.
+@derive(Copy) @repr(C)
+pub struct SoundKind { pub rate: f64, pub id: u32, pub flags: u32, pub packet_bytes: u32, pub packet_frames: u32, pub frame_bytes: u32, pub channels: u32, pub bits: u32, pub none: u32 }
+
+/// Its channels come one after the other, and the bytes of a frame are those of one channel.
+pub const APART: u32 = 32
+
 /// What the film needs to go on from one sample to the next. Samples come on another thread, so only who has the lock touches it. Objects are 0 when they aren't there.
 @derive(Copy) @repr(C)
 priv struct Tape {
@@ -36,6 +43,9 @@ priv struct Tape {
     resumed: i64
     /// When the last written frame was shown, without the pauses.
     shown: i64
+    /// Until when there is sound of the Mac and of the microphone in the file, without the pauses. 0 before the first one.
+    sound_end: i64
+    voice_end: i64
     /// Not 0 when nothing more is written: the error of macOS, or 1 when it was wanted.
     ended: i64
 }
@@ -72,6 +82,13 @@ pub extern service Films {
     fn timing_of(sample: Obj, i: i64, mut out: Timing) -> i32 = "CMSampleBufferGetSampleTimingInfo"
     fn moved(how: u64, sample: Obj, count: i64, timing: Timing, mut out: u64) -> i32 = "CMSampleBufferCreateCopyWithNewTiming"
     fn in_scale(move m: Moment, scale: i32, round: u32) -> Moment = "CMTimeConvertScale"
+
+    fn long(sample: Obj) -> Moment = "CMSampleBufferGetDuration"
+    fn format_of(sample: Obj) -> Option<Obj> = "CMSampleBufferGetFormatDescription"
+    fn kind_of(format: Obj) -> Option<std.ffi.Ptr<SoundKind>> = "CMAudioFormatDescriptionGetStreamBasicDescription"
+    fn new_block(a: u64, memory: u64, n: u64, b: u64, c: u64, from: u64, long: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn fill(with: i8, block: Obj, at: u64, n: u64) -> i32 = "CMBlockBufferFillDataBytes"
+    fn new_sound(a: u64, block: Obj, format: Obj, count: i64, move at: Moment, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
 
     // The file
     @objc_class("AVAssetWriter") fn writer_class() -> Obj
@@ -135,6 +152,8 @@ priv const STILL: i64 = 1_000_000_000
 /// A frame that was written again is this much older than now, as a new one may still be on its way.
 priv const BEHIND: i64 = 100_000_000
 
+priv fn nanoseconds(m: Moment) -> i64 needs { Films } { Films.in_scale(m, 1_000_000_000, 1).value }
+
 priv fn moment(ns: i64) -> Moment { Moment { value: ns, scale: 1_000_000_000, flags: 1, epoch: 0 } }
 
 priv fn host_now() -> i64 needs { Films } { Films.host_now(8).to_i64() }
@@ -180,11 +199,11 @@ priv fn Tape.show(mut t: Tape, at: i64) needs { Mac, Screens, Desk, Films } {
 /// Shows the last frame again when nothing has moved for a while.
 priv fn Tape.hold(mut t: Tape, now: i64) needs { Mac, Screens, Desk, Films } { if now - t.away - t.shown > STILL { t.show(now - BEHIND) } }
 
-priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Desk, Films } {
+priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Desk, Films, std.Unsafe } {
     if t.ended != 0 { return }
     let timing = NO_TIMING
     if Films.timing_of(sample, 0, mut timing) != 0 { return }
-    let at = Films.in_scale(Moment { value: timing.shown, scale: timing.shown_scale, flags: timing.shown_flags, epoch: timing.shown_epoch }, 1_000_000_000, 1).value
+    let at = nanoseconds(Moment { value: timing.shown, scale: timing.shown_scale, flags: timing.shown_flags, epoch: timing.shown_epoch })
     if kind == PICTURE {
         // One without an image only says that nothing has moved.
         if Films.image_of(sample) is .None { return }
@@ -199,10 +218,51 @@ priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Des
         return
     }
     if t.began == 0 || t.paused != 0 || at < t.resumed { return }
-    let input = if kind == SOUND { t.sound } else { t.voice }
-    if input == 0 { return }
-    let _ = t.write(input, sample, at - t.away)
+    if kind == SOUND && t.sound != 0 { t.sound_end = t.hear(t.sound, t.sound_end, sample, at - t.away) }
+    if kind == VOICE && t.voice != 0 { t.voice_end = t.hear(t.voice, t.voice_end, sample, at - t.away) }
     if t.ended == 0 { t.hold(at) }
+}
+
+/// A hole in a sound, or one that comes twice, is let be when it's shorter. Nobody notices it.
+priv const HOLE: i64 = 10_000_000
+/// The longest silence that is written at once, and how many of them for each sound that comes.
+priv const SILENCE: i64 = 250_000_000
+priv const SILENCES: u64 = 8
+
+/// Writes a sound that belongs at `at` to a track with sound until `end`, and gives the new end.
+///
+/// The encoder puts each sound right after the one before, whatever its time is. Without silence in a hole, all that comes later would be heard too soon. Each pause leaves one, as it doesn't begin or end with a sound.
+priv fn Tape.hear(mut t: Tape, input: u64, end: i64, sample: Obj, at: i64) -> i64 needs { Mac, Screens, Desk, Films, std.Unsafe } {
+    let until = if end == 0 { at } else { end }
+    if at + HOLE < until { return until }
+    for _ in 0..SILENCES {
+        if at - until <= HOLE { break }
+        let long = std.num.min(at - until, SILENCE)
+        let .Some(silence) = silence_like(sample, until, long) else { return until }
+        defer Mac.release_cf(silence)
+        if !t.write(input, silence, until) { return until }
+        until += nanoseconds(Films.long(silence))
+    }
+    // The rest of a long hole is filled when the next one comes. This one would be too soon.
+    if at - until > HOLE || !t.write(input, sample, at) { return until }
+    until + nanoseconds(Films.long(sample))
+}
+
+/// Silence of the same kind as a sound. Whoever asks releases it.
+priv fn silence_like(sample: Obj, at: i64, long: i64) -> Option<Obj> needs { Mac, Films, std.Unsafe } {
+    let .Some(format) = Films.format_of(sample) else { return .None }
+    let .Some(place) = Films.kind_of(format) else { return .None }
+    let kind = place.read()
+    let count = (long.to_f64() / 1.0e9 * kind.rate).round().to_u64()
+    let bytes = count * kind.frame_bytes.to_u64() * (if (kind.flags & APART) != 0 { kind.channels.to_u64() } else { 1 })
+    if bytes == 0 { return .None }
+    let block: u64 = 0
+    // 1 is to have the memory now.
+    if Films.new_block(0, 0, bytes, 0, 0, 0, bytes, 1, mut block) != 0 || block == 0 { return .None }
+    defer Mac.release_cf(held(block))
+    let out: u64 = 0
+    if Films.fill(0, held(block), 0, bytes) != 0 || Films.new_sound(0, held(block), format, count.to_i64(), moment(at), 0, mut out) != 0 || out == 0 { return .None }
+    .Some(held(out))
 }
 
 /// Gives the tape to one of the threads, and lets the other wait.
@@ -302,7 +362,7 @@ priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tape>
     // The voice goes first, for those that play only one of them.
     let voice = if recipe.voice { sound_input(writer) } else { 0 }
     let sound = if recipe.sound { sound_input(writer) } else { 0 }
-    let t = Tape { lock: Screens.new_signal(1), writer: writer.raw, picture, sound, voice, last: 0, began: 0, away: 0, paused: 0, resumed: 0, shown: 0, ended: 0 }
+    let t = Tape { lock: Screens.new_signal(1), writer: writer.raw, picture, sound, voice, last: 0, began: 0, away: 0, paused: 0, resumed: 0, shown: 0, sound_end: 0, voice_end: 0, ended: 0 }
     if Films.start_writing(writer) { return .Some(t) }
     t.release()
     .None
