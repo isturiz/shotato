@@ -1,0 +1,58 @@
+namespace shotato
+
+priv const SEC: u64 = 1_000_000_000
+
+test "the time of a recording leaves its pauses out" {
+    let c = Clock { began: SEC * 100 }
+    assert c.elapsed(SEC * 100) == 0
+    assert c.elapsed(SEC * 107) == SEC * 7
+    c.turn(SEC * 107)
+    assert c.elapsed(SEC * 500) == SEC * 7
+    c.turn(SEC * 500)
+    assert c.elapsed(SEC * 503) == SEC * 10
+    c.turn(SEC * 510)
+    c.turn(SEC * 520)
+    assert c.elapsed(SEC * 520) == SEC * 17
+    // A clock that is read a little before it began doesn't turn over.
+    assert c.elapsed(SEC * 90) == 0
+}
+
+test "the time changes when a second is over" {
+    let c = Clock { began: 300 }
+    assert c.next(300) == SEC + 300
+    assert c.next(SEC * 2 + 500) == SEC * 3 + 300
+}
+
+test "lengths and sizes are written as macOS does" {
+    for (ns, text) in [(0u64, "0:00"), (SEC * 7 + SEC - 1, "0:07"), (SEC * 754, "12:34"), (SEC * 3600, "1:00:00"), (SEC * 3723, "1:02:03"), (SEC * 36000, "10:00:00")] { assert length_text(ns) == text }
+    for (bytes, text) in [(0u64, "0 KB"), (1u64, "1 KB"), (45_300u64, "46 KB"), (12_600_000u64, "13 MB"), (1_250_000_000u64, "1.3 GB"), (20_000_000_000u64, "20.0 GB")] { assert size_text(bytes) == text }
+}
+
+test "a movie has every pixel, in even numbers" {
+    assert film_size(Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 }, 2.0) == (3024, 1964)
+    assert film_size(Rect { x: 3.0, y: 4.0, w: 301.5, h: 200.5 }, 2.0) == (602, 400)
+    assert film_size(Rect { x: 0.0, y: 0.0, w: 0.5, h: 0.5 }, 2.0) == (2, 2)
+    // A display with too many of them is made smaller, in its own shape.
+    assert film_size(Rect { x: 0.0, y: 0.0, w: 3008.0, h: 1692.0 }, 2.0) == (4096, 2304)
+    assert film_size(Rect { x: 0.0, y: 0.0, w: 1080.0, h: 3000.0 }, 2.0) == (1474, 4096)
+}
+
+test "a recording stays on the display with most of the selection" {
+    let left = Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }
+    let right = Rect { x: 1000.0, y: 0.0, w: 1920.0, h: 1080.0 }
+    let both: Vec<Rect> = [left, right]
+    assert film_area(Rect { x: 900.0, y: 100.0, w: 500.0, h: 300.0 }, both, [2.0, 1.0]) == .Some((1, Rect { x: 1000.0, y: 100.0, w: 400.0, h: 300.0 }))
+    assert film_area(Rect { x: 10.3, y: 20.0, w: 100.0, h: 50.0 }, both, [2.0, 1.0]) == .Some((0, Rect { x: 10.0, y: 20.0, w: 100.5, h: 50.0 }))
+    assert film_area(left, both, [2.0, 1.0]) == .Some((0, left))
+    assert film_area(Rect { x: -500.0, y: 0.0, w: 100.0, h: 100.0 }, both, [2.0, 1.0]) is .None
+}
+
+test "only an end that nobody asked for is explained" {
+    assert Ending.of(-3817) == .Asked
+    assert Ending.of(-11807) == .Full && Ending.of(-3822) == .Full
+    assert Ending.of(-3821) == .Stopped && Ending.of(-1) == .Stopped
+    for spanish in [true, false] {
+        assert Ending.Asked.note(spanish) is .None
+        for e in [Ending.Asleep, .Full, .Stopped, .Cut] { assert e.note(spanish) is .Some(_) }
+    }
+}

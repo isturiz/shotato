@@ -17,21 +17,23 @@ priv fn info_plist(version: str) -> str {
     let rows: Vec<(str, str)> = [
         ("CFBundleName", NAME), ("CFBundleDisplayName", NAME), ("CFBundleExecutable", NAME), ("CFBundleIdentifier", "io.github.isturiz.shotato")
         ("CFBundleIconFile", NAME), ("CFBundlePackageType", "APPL"), ("CFBundleShortVersionString", version.clone()), ("CFBundleVersion", version.clone())
-        ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSMinimumSystemVersion", "14.0")
+        ("CFBundleInfoDictionaryVersion", "6.0"), ("CFBundleDevelopmentRegion", "en"), ("LSMinimumSystemVersion", "15.0")
         ("LSApplicationCategoryType", "public.app-category.graphics-design"), ("NSPrincipalClass", "NSApplication"), ("NSHumanReadableCopyright", "© 2026 Mauricio Istúriz")
     ]
     let out = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n"
     for (key, value) in rows { out.push("\t<key>$key</key>\n\t<string>$value</string>\n") }
+    // macOS says it when it asks for the microphone.
+    out.push("\t<key>NSMicrophoneUsageDescription</key>\n\t<string>Shotato records your voice with the screen when you turn the microphone on in its settings.</string>\n")
     // It lives in the menu bar, without an icon in the Dock.
     out.push("\t<key>LSUIElement</key>\n\t<true/>\n\t<key>NSHighResolutionCapable</key>\n\t<true/>\n</dict>\n</plist>\n")
     out
 }
 
-/// Runs a program and shows what it says when it fails. It gets only a few variables: `blood run` leaves one behind that keeps another `blood` from choosing its version.
+/// Runs a program and shows what it says when it fails. It gets only a few variables: `blood run` leaves one behind that keeps another `blood` from choosing its version, unless the user chose it.
 priv fn step(program: str, args: Vec<str>) -> bool needs { std.sys.Process, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let cmd = std.sys.command(program)
     let env: Vec<str> = []
-    for name in ["HOME", "PATH", "TMPDIR", "USER"] { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
+    for name in ["HOME", "PATH", "TMPDIR", "USER", "BLOOD_TOOLCHAIN"] { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
     cmd.env = .Some(env)
     for a in args { std.sys.arg(mut cmd, a) }
     let out = std.sys.Process.run_status(cmd)?

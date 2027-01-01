@@ -65,13 +65,21 @@ pub fn picture_from(pixels: Vec<u8>, w: u64, h: u64, space: Obj) -> Option<Obj> 
     Mac.picture_of(c)
 }
 
+/// A camera for what isn't Shotato. The icon in the menu bar isn't a window, so there is a small and clear one meanwhile.
+pub fn outer_camera(display: Display) -> Option<Camera> needs { Capturing, Desk, std.Unsafe } {
+    let speck = float(Desk.panel_class(), Rect { w: 1.0, h: 1.0, ..display.area })
+    Desk.show_quietly(speck)
+    let camera = camera_without_us(display)
+    Desk.hide(speck, .None)
+    Desk.release(speck)
+    camera
+}
+
 /// Starts to take what passes through `selection`, on the display with most of it. `None` when macOS doesn't give a picture.
 pub fn Scroll.open(cls: Obj, display: Display, selection: Rect, spanish: bool) -> Option<Scroll> needs { Capturing, Desk, std.Unsafe } {
     let area = selection.to_pixels(display.scale).intersect(display.area)
     if area.w < 40.0 || area.h < 80.0 { return .None }
-    let ready = cameras([display], false)
-    if ready.is_empty() { return .None }
-    let .Some(camera) = ready[0] else { return .None }
+    let .Some(camera) = outer_camera(display) else { return .None }
     camera.aim(area.offset(-display.area.x, -display.area.y), display.scale)
     let .Some(first) = camera.shoot() else { camera.put_away(); return .None }
     defer Mac.release_cf(first)
@@ -79,16 +87,7 @@ pub fn Scroll.open(cls: Obj, display: Display, selection: Rect, spanish: bool) -
     let .Some(pixels) = pixels_in(first, space) else { camera.put_away(); Mac.release_cf(space); return .None }
     let stitch = Stitch.start(Mac.picture_width(first), Mac.picture_height(first), pixels)
 
-    let edge = float(cls, area.grow(3.0))
-    Desk.let_clicks_through(edge, true)
-    let border = new_layer(Desk.layer(Desk.content(edge)), display.scale)
-    let red = Mac.srgb(PAINTS[0].r, PAINTS[0].g, PAINTS[0].b, 1.0)
-    defer Mac.release_cf(red)
-    Desk.set_frame(border, Rect { x: 0.0, y: 0.0, w: area.w + 6.0, h: area.h + 6.0 })
-    Desk.set_border(border, red)
-    Desk.set_border_width(border, 3.0)
-    Desk.set_corners(border, 4.0)
-
+    let edge = red_edge(cls, area, display.scale)
     let sheet = sheet_for(area, display.area)
     let panel = float(cls, sheet.area)
     let layer = new_layer(Desk.layer(Desk.content(panel)), display.scale)
@@ -98,8 +97,22 @@ pub fn Scroll.open(cls: Obj, display: Display, selection: Rect, spanish: bool) -
     .Some(s)
 }
 
+/// A frame around `area` that lets clicks through.
+priv fn red_edge(cls: Obj, area: Rect, scale: f64) -> Obj needs { Mac, Screens, Desk } {
+    let edge = float(cls, area.grow(3.0))
+    Desk.let_clicks_through(edge, true)
+    let border = new_layer(Desk.layer(Desk.content(edge)), scale)
+    let red = Mac.srgb(PAINTS[0].r, PAINTS[0].g, PAINTS[0].b, 1.0)
+    defer Mac.release_cf(red)
+    Desk.set_frame(border, Rect { x: 0.0, y: 0.0, w: area.w + 6.0, h: area.h + 6.0 })
+    Desk.set_border(border, red)
+    Desk.set_border_width(border, 3.0)
+    Desk.set_corners(border, 4.0)
+    edge
+}
+
 /// A clear window above the rest that doesn't take the keyboard by itself.
-priv fn float(cls: Obj, area: Rect) -> Obj needs { Mac, Screens, Desk } {
+pub fn float(cls: Obj, area: Rect) -> Obj needs { Mac, Screens, Desk } {
     let w = Desk.init_window(Desk.alloc(cls), to_appkit(area), STYLE, 2, false)
     Desk.set_released(w, false)
     Desk.set_level(w, 25)

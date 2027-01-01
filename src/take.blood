@@ -1,0 +1,179 @@
+/// What is shown when a recording ends: its file, to open, drag or copy. It's in its folder by then, so nothing is lost when this goes away.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub enum TakeWish { Going, Open, Find, Copy, Close }
+
+/// Where things are in the panel, as places on the screen.
+@derive(Eq, Show)
+pub struct TakeSheet { pub area: Rect, pub picture: Rect, pub close: Rect, pub buttons: Vec<(TakeWish, Rect)> }
+
+priv const TAKE: Size = Size { w: 280.0, h: 252.0 }
+/// A line more, to say why it ended.
+priv const NOTE: f64 = 20.0
+
+/// The panel goes in the lower right corner of the room that macOS leaves for windows.
+pub fn take_sheet(room: Rect, has_note: bool) -> TakeSheet {
+    let h = if has_note { TAKE.h + NOTE } else { TAKE.h }
+    let area = Rect { x: room.right() - TAKE.w - 16.0, y: room.bottom() - h - 16.0, w: TAKE.w, h }.keep_in(room)
+    let picture = Rect { x: area.x + 12.0, y: area.y + 12.0, w: area.w - 24.0, h: 144.0 }
+    let w = (picture.w - 16.0) / 3.0
+    let y = area.bottom() - 12.0 - 30.0
+    let buttons: Vec<(TakeWish, Rect)> = []
+    for wish in [TakeWish.Open, .Find, .Copy] { buttons.push((wish, Rect { x: picture.x + buttons.len().to_f64() * (w + 8.0), y, w, h: 30.0 })) }
+    TakeSheet { area, picture, close: Rect { x: picture.right() - 26.0, y: picture.y + 4.0, w: 22.0, h: 22.0 }, buttons }
+}
+
+pub fn TakeSheet.at(s: TakeSheet, p: Point) -> TakeWish {
+    if s.close.contains(p) { return .Close }
+    if s.picture.contains(p) { return .Open }
+    for (wish, place) in s.buttons { if place.contains(p) { return wish } }
+    .Going
+}
+
+pub struct Take {
+    pub path: str
+    pub length: u64
+    bytes: u64
+    /// A frame of the movie.
+    priv picture: Obj
+    pub note: Option<str>
+    pub sheet: TakeSheet
+    priv display: Display
+    pub window: Obj
+    pub layer: Obj
+    /// Where the mouse was pressed.
+    priv pressed: Option<Point> = .None
+    /// When it goes away. One with a note stays until it's closed.
+    pub until: Option<u64>
+    priv spanish: bool
+}
+
+/// How long it stays.
+priv const STAYS: u64 = 20_000_000_000
+
+/// A file that is played. `None` when macOS can't play it.
+pub fn Take.open(cls: Obj, display: Display, path: str, note: Option<str>, spanish: bool) -> Option<Take> needs { Everything, std.Unsafe } {
+    let .Some((length, picture)) = look_into(path) else { return .None }
+    let sheet = take_sheet(display.room(), note.is_some())
+    let window = float(cls, sheet.area)
+    Desk.set_moves(window, true)
+    let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
+    Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: sheet.area.w, h: sheet.area.h })
+    let until: Option<u64> = if note.is_some() { .None } else { .Some(std.perf.now_ns() + STAYS) }
+    let t = Take { path: path.clone(), length, bytes: file_size(path), picture, note: note.clone(), sheet, display, window, layer, until, spanish }
+    t.draw()
+    .Some(t)
+}
+
+pub fn Take.show(t: Take) needs { Desk } { Desk.show_quietly(t.window) }
+
+pub fn Take.close(t: Take) needs { Mac, Desk } {
+    Desk.hide(t.window, .None)
+    Desk.release(t.window)
+    Mac.release_cf(t.picture)
+}
+
+/// Whether its time is over. While the pointer is on it, it stays.
+pub fn Take.is_over(mut t: Take, now: u64) -> bool needs { Screens } {
+    let .Some(until) = t.until else { return false }
+    if now < until { return false }
+    if !t.sheet.area.contains(pointer()) { return true }
+    t.until = .Some(now + STAYS / 4)
+    false
+}
+
+priv fn TakeWish.name(w: TakeWish, spanish: bool) -> str {
+    match w {
+        .Open => if spanish { "Abrir" } else { "Open" }
+        .Find => "Finder"
+        .Copy => if spanish { "Copiar" } else { "Copy" }
+        .Going | .Close => ""
+    }
+}
+
+priv fn Take.draw(t: Take) needs { Mac, Desk, std.Unsafe } {
+    let area = t.sheet.area
+    let .Some(c) = Canvas.open(area, t.display.scale, .None) else { return }
+    defer c.close()
+    c.panel(area)
+    let place = t.sheet.picture
+    c.fill(place, 6.0, BLACK, 1.0)
+    c.image(t.picture, fit(Size { w: Mac.picture_width(t.picture).to_f64(), h: Mac.picture_height(t.picture).to_f64() }, place))
+    c.dot(t.sheet.close.center(), 11.0, BLACK, 0.6)
+    c.symbol("xmark", t.sheet.close.center(), 10.0, WHITE, 1.0)
+    let quiet = Color { r: 0.72, g: 0.72, b: 0.74 }
+    let y = place.bottom() + 8.0
+    // To the nearest second.
+    c.text("${length_text(t.length + TICK / 2)}  ·  ${size_text(t.bytes)}", Point { x: place.x, y }, digits_ink(13.0, 0.3, WHITE))
+    c.text(std.path.file_name(t.path) ?? "", Point { x: place.x, y: y + 18.0 }, digits_ink(11.0, 0.0, quiet))
+    if t.note is .Some(why) { c.text(why, Point { x: place.x, y: y + 36.0 }, ink(11.0, 0.0, PAINTS[1])) }
+    for (wish, button) in t.sheet.buttons {
+        c.fill(button, 7.0, WHITE, 0.12)
+        c.centered(wish.name(t.spanish), button, ink(12.0, 0.23, WHITE))
+    }
+    let .Some(picture) = c.picture() else { return }
+    defer Mac.release_cf(picture)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    Desk.set_contents(t.layer, .Some(picture))
+    Desk.commit(Desk.transaction())
+}
+
+/// Hears an event of its window, and says what the user wants. `None` leaves it to macOS. Pulled by its picture, the file goes where it's dropped, and `source` hears of it.
+pub fn Take.hear(mut t: Take, event: Obj, source: Obj) -> Option<TakeWish> needs { Mac, Desk } {
+    if Desk.window_of(event) != .Some(t.window) { return .None }
+    let kind = Desk.kind(event)
+    let at = Desk.place(event)
+    let p = Point { x: t.sheet.area.x + at.x, y: t.sheet.area.bottom() - at.y }
+    if kind == LEFT_DOWN {
+        t.pressed = .Some(p)
+        return .Some(.Going)
+    }
+    let .Some(from) = t.pressed else { return .None }
+    if kind == DRAGGED && t.sheet.at(from) == .Open && t.sheet.picture.contains(from) && from.distance(p) > 4.0 {
+        t.pressed = .None
+        t.drag(event, source)
+        return .Some(.Going)
+    }
+    if kind != LEFT_UP { return .None }
+    t.pressed = .None
+    // As buttons do: pressed and let go on the same one.
+    let wish = t.sheet.at(p)
+    .Some(if wish == t.sheet.at(from) { wish } else { .Going })
+}
+
+priv fn Take.drag(t: Take, event: Obj, source: Obj) needs { Mac, Desk } {
+    let item = Desk.init_drag(Desk.alloc(Desk.drag_class()), Desk.file_url(Desk.url_class(), ns(t.path)))
+    defer Desk.release(item)
+    let size = Size { w: Mac.picture_width(t.picture).to_f64(), h: Mac.picture_height(t.picture).to_f64() }
+    let place = fit(size, t.sheet.picture)
+    let image = Desk.image_from(Desk.alloc(Mac.image_class()), t.picture, place.size())
+    defer Desk.release(image)
+    Desk.set_drag_picture(item, Rect { x: place.x - t.sheet.area.x, y: t.sheet.area.bottom() - place.bottom(), ..place }, image)
+    let _ = Desk.drag(Desk.content(t.window), Mac.array_with(Mac.array_class(), item), event, source)
+}
+
+/// Does what the user wants with the file, and says whether it could.
+pub fn Take.obey(t: Take, wish: TakeWish) -> bool needs { Mac, Desk } {
+    let url = Desk.file_url(Desk.url_class(), ns(t.path))
+    let space = Desk.workspace(Desk.workspace_class())
+    match wish {
+        .Open => Desk.open_url(space, url)
+        .Find => { Desk.find_files(space, Mac.array_with(Mac.array_class(), url)); true }
+        .Copy => copy_file(t.path)
+        .Going | .Close => true
+    }
+}
+
+/// How long a movie is, in nanoseconds, and its first frame, which whoever asks releases. `None` when it can't be played.
+pub fn look_into(path: str) -> Option<(u64, Obj)> needs { Mac, Desk, Films } {
+    let movie = Films.movie(Films.movie_class(), Desk.file_url(Desk.url_class(), ns(path)), .None)
+    if !Films.is_playable(movie) { return .None }
+    let length = Films.length(movie)
+    if length.scale <= 0 || length.value <= 0 { return .None }
+    let painter = Films.painter(Films.painter_class(), movie)
+    Films.set_largest(painter, Size { w: 512.0, h: 288.0 })
+    let .Some(picture) = Films.paint(painter, moment(0), 0, 0) else { return .None }
+    .Some(((length.value.to_f64() / length.scale.to_f64() * 1.0e9).to_u64(), picture))
+}

@@ -1,0 +1,104 @@
+/// What a recording decides without a screen: its time, its size, and what to say of how it ended.
+namespace shotato
+
+/// How often the time of a recording is shown again: each second.
+priv const TICK: u64 = 1_000_000_000
+
+/// The time of a recording, without its pauses. All in nanoseconds.
+@derive(Copy, Eq, Show)
+pub struct Clock { pub began: u64, pub away: u64 = 0, pub paused: Option<u64> = .None }
+
+pub fn Clock.elapsed(c: Clock, now: u64) -> u64 {
+    let until = c.paused ?? now
+    if until > c.began + c.away { until - c.began - c.away } else { 0 }
+}
+
+/// Stops the time, or lets it go on.
+pub fn Clock.turn(mut c: Clock, now: u64) {
+    if c.paused is .Some(since) {
+        c.away += now - since
+        c.paused = .None
+    } else { c.paused = .Some(now) }
+}
+
+/// When the next second is shown.
+pub fn Clock.next(c: Clock, now: u64) -> u64 { now + TICK - c.elapsed(now) % TICK }
+
+/// A length as it's written: 0:07, 12:34 or 1:02:03.
+pub fn length_text(ns: u64) -> str {
+    let all = ns / TICK
+    let s = two_digits(all % 60)
+    let m = all / 60
+    if m < 60 { "$m:$s" } else { "${m / 60}:${two_digits(m % 60)}:$s" }
+}
+
+priv fn two_digits(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The size of a file as macOS counts it, with a thousand in each step.
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1_000_000 { return "${(bytes + 999) / 1000} KB" }
+    if bytes < 1_000_000_000 { return "${(bytes + 500_000) / 1_000_000} MB" }
+    let tenths = (bytes + 50_000_000) / 100_000_000
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// Above this, few devices play H.264.
+priv const LARGEST: f64 = 4096.0
+
+/// The pixels of a movie of `area`: all of them, unless there are too many. Movies need even numbers.
+pub fn film_size(area: Rect, scale: f64) -> (u64, u64) {
+    let long = std.num.max(area.w, area.h) * scale
+    let by = if long > LARGEST { scale * LARGEST / long } else { scale }
+    (even(area.w * by), even(area.h * by))
+}
+
+priv fn even(side: f64) -> u64 { std.num.max((side / 2.0 + 0.001).floor(), 1.0).to_u64() * 2 }
+
+/// What is recorded of a selection: whole pixels on the display that has most of it. `None` when none has any.
+pub fn film_area(selection: Rect, displays: Vec<Rect>, scales: Vec<f64>) -> Option<(u64, Rect)> {
+    let best: Option<(u64, Rect)> = .None
+    let most = 0.0f64
+    for i in 0..displays.len() {
+        let part = selection.to_pixels(scales[i]).intersect(displays[i])
+        if part.w * part.h > most { most = part.w * part.h; best = .Some((i, part)) }
+    }
+    best
+}
+
+/// A recording shorter than this is thrown away without a question.
+pub const LONG: u64 = TICK * 10
+
+/// With less room than this on the disk, a recording ends by itself. The Mac needs some too.
+pub const RESERVE: u64 = 500_000_000
+
+/// Why a recording ended.
+@derive(Copy, Eq, Show)
+pub enum Ending {
+    /// The user wanted it.
+    Asked
+    /// The Mac went to sleep.
+    Asleep
+    /// The disk is full, or nearly.
+    Full
+    /// macOS ended it, as it does when a display is unplugged.
+    Stopped
+    /// Shotato was closed, or the Mac turned off, before the end.
+    Cut
+}
+
+/// What an error of macOS means for a recording.
+pub fn Ending.of(code: i64) -> Ending {
+    // The disk as AVFoundation and as ScreenCaptureKit say it, and then the button of macOS to stop.
+    if code == -11807 || code == -3822 { .Full } else if code == -3817 { .Asked } else { .Stopped }
+}
+
+/// What to tell of an end that the user didn't ask for.
+pub fn Ending.note(e: Ending, spanish: bool) -> Option<str> {
+    match e {
+        .Asked => .None
+        .Asleep => .Some(if spanish { "Terminó porque el Mac se durmió." } else { "It ended because the Mac went to sleep." })
+        .Full => .Some(if spanish { "Terminó porque casi no queda disco." } else { "It ended because the disk is almost full." })
+        .Stopped => .Some(if spanish { "macOS la detuvo. Está guardada hasta ahí." } else { "macOS stopped it. It's saved up to there." })
+        .Cut => .Some(if spanish { "Se cortó. Está guardada hasta ahí." } else { "It was cut short. It's saved up to there." })
+    }
+}

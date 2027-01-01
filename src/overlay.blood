@@ -176,7 +176,9 @@ pub fn Overlay.redraw(o: Overlay) needs { Mac, Desk, std.Unsafe } {
     Desk.without_animation(Desk.transaction(), true)
     defer Desk.commit(Desk.transaction())
     let shown = s.shown()
-    let words = size_label(area, scale)
+    // A selection to record looks like one, so that nobody takes it for a picture.
+    let records = s.purpose == .Record
+    let words = if records { "●  ${size_label(area, scale)}" } else { size_label(area, scale) }
     let look = digits_ink(12.0, 0.23, WHITE)
     let size = look.measure(words)
     let home = s.display_at(area.origin())
@@ -194,7 +196,7 @@ pub fn Overlay.redraw(o: Overlay) needs { Mac, Desk, std.Unsafe } {
             }
         }
         p.paint(p.label, label) { c =>
-            c.fill(label, 6.0, BLACK, 0.75)
+            c.fill(label, 6.0, if records { PAINTS[0] } else { BLACK }, if records { 1.0 } else { 0.75 })
             c.text(words, Point { x: label.x + 8.0, y: label.y + (22.0 - size.h) / 2.0 }, look)
         }
         if s.is_ready() { p.paint(p.bar, s.bar()) { c => c.bar(s) } } else { Desk.set_hidden(p.bar, true) }

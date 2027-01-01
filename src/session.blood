@@ -63,6 +63,8 @@ pub enum Action {
     Pin
     /// Takes what is scrolled through the selection.
     Scroll
+    /// Records what happens in the selection.
+    Record
     Close
 }
 
@@ -76,6 +78,8 @@ pub enum Purpose {
     Quick
     /// The selection is where a page is going to be scrolled.
     Scroll
+    /// The selection is what is going to be recorded.
+    Record
 }
 
 @derive(Eq, Show)
@@ -282,7 +286,7 @@ pub fn Session.take_last(mut s: Session) -> Action {
     .Redraw
 }
 
-priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Scroll => .Scroll, .Picture => .Redraw } }
+priv fn Session.selected(s: Session) -> Action { match s.purpose { .Words => .Read, .Quick => .Copy, .Scroll => .Scroll, .Record => .Record, .Picture => .Redraw } }
 
 /// Keeps the marks as they are, to come back to them. To be called before each change.
 priv fn Session.remember(mut s: Session) {

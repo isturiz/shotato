@@ -65,6 +65,9 @@ pub extern service Desk {
     @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
     @objc("URLWithString:") fn web_url(cls: Obj, text: Obj) -> Option<Obj>
     @objc("openURL:") fn open_url(w: Obj, url: Obj) -> bool
+    @objc("activateFileViewerSelectingURLs:") fn find_files(w: Obj, urls: Obj)
+    @objc("notificationCenter") fn news_of(w: Obj) -> Obj
+    @objc("addObserver:selector:name:object:") fn follow(news: Obj, who: Obj, action: Selector, what: Obj, of: Option<Obj>)
     @objc_class("NSBundle") fn bundle_class() -> Obj
     @objc("mainBundle") fn own_bundle(cls: Obj) -> Obj
     @objc("bundleURL") fn place_of(bundle: Obj) -> Obj
@@ -139,6 +142,7 @@ pub extern service Desk {
     @objc("button") fn item_button(item: Obj) -> Option<Obj>
     @objc("setImage:") fn set_image(b: Obj, i: Obj)
     @objc("setToolTip:") fn set_tip(b: Obj, text: Obj)
+    @objc("setImagePosition:") fn set_image_place(b: Obj, how: u64)
     @objc("initWithCGImage:size:") fn image_from(i: Obj, picture: Obj, move size: Size) -> Obj
     @objc("setTemplate:") fn set_template(i: Obj, on: bool)
     @objc("retain") fn retain(o: Obj) -> Obj
@@ -202,6 +206,21 @@ pub extern service Desk {
     @objc("clearContents") fn clear_board(b: Obj) -> i64
     @objc("setData:forType:") fn put_data(b: Obj, data: Obj, kind: Obj) -> bool
     @objc("setString:forType:") fn put_text(b: Obj, text: Obj, kind: Obj) -> bool
+    @objc("writeObjects:") fn put_objects(b: Obj, all: Obj) -> bool
+    @objc_class("NSDraggingItem") fn drag_class() -> Obj
+    @objc("initWithPasteboardWriter:") fn init_drag(new: Obj, what: Obj) -> Obj
+    @objc("setDraggingFrame:contents:") fn set_drag_picture(d: Obj, move area: Rect, image: Obj)
+    @objc("beginDraggingSessionWithItems:event:source:") fn drag(view: Obj, items: Obj, event: Obj, source: Obj) -> Obj
+    fn add_drag_answer(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj, i64) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_drag_end(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj, f64, f64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("shotato_drag_kind") fn drag_kind() -> std.ffi.CFn<fn(Obj, Selector, Obj, i64) -> u64>
+    @c_symbol("shotato_drag_end") fn drag_ended() -> std.ffi.CFn<fn(Obj, Selector, Obj, f64, f64, u64) -> ()>
+    @c_symbol("shotato_sleeps") fn sleeps() -> std.ffi.CFn<fn(Obj, Selector, Obj) -> ()>
+    @objc_class("NSFileManager") fn files_class() -> Obj
+    @objc("defaultManager") fn files(cls: Obj) -> Obj
+    @objc("trashItemAtURL:resultingItemURL:error:") fn trash(f: Obj, url: Obj, to: u64, error: u64) -> bool
+    @objc("attributesOfFileSystemForPath:error:") fn about_disk(f: Obj, path: Obj, error: u64) -> Option<Obj>
+    @objc("attributesOfItemAtPath:error:") fn about_file(f: Obj, path: Obj, error: u64) -> Option<Obj>
     @objc_class("NSData") fn data_class() -> Obj
     @objc("dataWithContentsOfFile:") fn read_data(cls: Obj, path: Obj) -> Option<Obj>
     fn image_reader(data: Obj, options: Option<Obj>) -> Option<Obj> = "CGImageSourceCreateWithData"
@@ -237,6 +256,8 @@ pub extern service Desk {
 pub const OWN_EVENT: u64 = 15
 priv const OWN_SUBTYPE: i16 = 77
 
+pub bundle Everything = { Capturing, Desk, Films }
+
 @derive(Copy, Eq, Show)
 pub enum Command {
     /// Freezes the screen to select a portion of it.
@@ -250,6 +271,8 @@ pub enum Command {
     /// Selects a portion, and then takes what is scrolled through it.
     Scroll
     Words
+    /// Selects what to record. While it records, it ends the recording.
+    Record
     Past
     EmptyPast
     /// Says how to give Shotato the permission that it misses.
@@ -265,6 +288,16 @@ pub enum Command {
     ChooseFolder
     SystemFolder
     FirstShortcuts
+    FilmPointer
+    FilmClicks
+    FilmMenuBar
+    FilmSound
+    FilmVoice
+    FilmCount
+    // While it records
+    Pause
+    /// Throws the recording away.
+    Drop
     // On a pinned picture
     PinCopy
     PinSave
@@ -274,13 +307,22 @@ pub enum Command {
     Cancel
     /// Return, while a page is scrolled.
     Finish
+    /// macOS has asked the user for the microphone.
+    Voice
+    /// The Mac goes to sleep.
+    Sleep
+    /// The film can't go on.
+    FilmEnded
+    /// The file of a recording was dropped somewhere.
+    Dropped
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 25] = [
-    .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past, .EmptyPast, .Allow, .Preferences, .About, .Quit
+pub const COMMANDS: [Command; 38] = [
+    .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Record, .Past, .EmptyPast, .Allow, .Preferences, .About, .Quit
     .OpenAtLogin, .KeepHistory, .RememberHand, .PlaySounds, .ChooseFolder, .SystemFolder, .FirstShortcuts
-    .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish
+    .FilmPointer, .FilmClicks, .FilmMenuBar, .FilmSound, .FilmVoice, .FilmCount, .Pause, .Drop
+    .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish, .Voice, .Sleep, .FilmEnded, .Dropped
 ]
 
 pub fn Command.number(c: Command) -> i64 {
@@ -303,6 +345,18 @@ pub fn told(event: Obj) -> Option<i64> needs { Desk } { if Desk.kind(event) == O
 
 @c_fn("shotato_menu_chosen")
 pub fn on_menu_chosen(_this: Obj, _s: Selector, line: Obj) { provide { Mac, Screens, Desk } { tell(Desk.tag(line)) } }
+
+@c_fn("shotato_sleeps")
+pub fn on_sleep(_this: Obj, _s: Selector, _news: Obj) { provide { Mac, Screens, Desk } { tell(Command.Sleep.number()) } }
+
+/// 1 is NSDragOperationCopy. Moved, the file would leave the folder where the user looks for it.
+@c_fn("shotato_drag_kind")
+pub fn on_drag_kind(_this: Obj, _s: Selector, _drag: Obj, _context: i64) -> u64 { 1 }
+
+@c_fn("shotato_drag_end")
+pub fn on_drag_end(_this: Obj, _s: Selector, _drag: Obj, _x: f64, _y: f64, done: u64) {
+    if done != 0 { provide { Mac, Screens, Desk } { tell(Command.Dropped.number()) } }
+}
 
 @c_fn("shotato_takes_keys")
 pub fn on_takes_keys(_this: Obj, _s: Selector) -> bool { true }
@@ -363,6 +417,27 @@ pub fn copy_png(data: Obj) -> bool needs { Mac, Desk } {
     Desk.put_data(board, data, ns("public.png"))
 }
 
+/// Puts a file on the clipboard, to paste it in the Finder, a message or a mail.
+pub fn copy_file(path: str) -> bool needs { Mac, Desk } {
+    let board = Desk.board(Desk.board_class())
+    let _ = Desk.clear_board(board)
+    Desk.put_objects(board, Mac.array_with(Mac.array_class(), Desk.file_url(Desk.url_class(), ns(path))))
+}
+
+/// Moves a file to the Trash, from where it can come back.
+pub fn trash(path: str) -> bool needs { Mac, Desk } { Desk.trash(Desk.files(Desk.files_class()), Desk.file_url(Desk.url_class(), ns(path)), 0, 0) }
+
+/// The bytes that are free on the disk of a folder. `None` when there is no such folder.
+pub fn free_space(folder: str) -> Option<u64> needs { Mac, Screens, Desk } {
+    let .Some(about) = Desk.about_disk(Desk.files(Desk.files_class()), ns(folder), 0) else { return .None }
+    if Screens.get(about, ns("NSFileSystemFreeSize")) is .Some(n) { .Some(Screens.whole(n).to_u64()) } else { .None }
+}
+
+pub fn file_size(path: str) -> u64 needs { Mac, Screens, Desk } {
+    let .Some(about) = Desk.about_file(Desk.files(Desk.files_class()), ns(path), 0) else { return 0 }
+    if Screens.get(about, ns("NSFileSize")) is .Some(n) { Screens.whole(n).to_u64() } else { 0 }
+}
+
 pub fn copy_text(text: str) -> bool needs { Mac, Desk } {
     let board = Desk.board(Desk.board_class())
     let _ = Desk.clear_board(board)
@@ -386,8 +461,11 @@ pub fn name_now() -> str needs { Mac, Desk } {
     text_of(Desk.date_text(format, Desk.now(Desk.date_class())))
 }
 
+/// The path of a file with this name in a folder, or where macOS puts its own screenshots.
+pub fn path_for(name: str, ending: str, into: Option<str>) -> str needs { Mac, Desk } { "${into.clone() ?? system_folder()}/Shotato $name.$ending" }
+
 /// Saves a PNG file in a folder, or where macOS puts its own screenshots.
-pub fn save_png(data: Obj, name: str, into: Option<str>) -> bool needs { Mac, Desk } { Mac.write_data(data, ns("${into.clone() ?? system_folder()}/Shotato $name.png"), true) }
+pub fn save_png(data: Obj, name: str, into: Option<str>) -> bool needs { Mac, Desk } { Mac.write_data(data, ns(path_for(name, "png", into)), true) }
 
 /// Keeps a picture in the history, with a small one to show it, and forgets the oldest.
 pub fn keep(picture: Obj, data: Obj, name: str) -> bool needs { Mac, Desk, std.Unsafe, std.sys.Env, std.sys.Fs } {

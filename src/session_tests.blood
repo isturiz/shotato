@@ -329,3 +329,16 @@ test "the bar is never cut between two displays" {
         assert on.len() == 1
     }
 }
+
+test "what is recorded begins as soon as it's selected, on one display" {
+    let s = two()
+    s.purpose = .Record
+    assert s.press(at(100.0, 100.0)) == .Redraw
+    let _ = s.move_to(at(400.0, 300.0), false)
+    assert s.release(at(400.0, 300.0)) == .Record
+    assert s.area() == Rect { x: 100.0, y: 100.0, w: 300.0, h: 200.0 }
+    s = two()
+    s.purpose = .Record
+    assert s.key("f") == .Some(.Record)
+    assert s.area() == Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }
+}

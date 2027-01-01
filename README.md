@@ -1,6 +1,6 @@
 # Shotato
 
-Screenshots for macOS, written in [Blood](https://github.com/anomalyco/blood). All of it: there is no
+Screenshots and screen recordings for macOS, written in [Blood](https://github.com/anomalyco/blood). All of it: there is no
 Objective-C or Swift in here.
 
 ![A capture with an arrow, a box, hidden text, a note and numbers, and the tool bar below it](docs/capture.png)
@@ -18,6 +18,7 @@ It lives in the menu bar, and these work from any app:
 | `⇧⌘L` | captures the area of the last picture again |
 | `⇧⌘D` | captures a page that is longer than the screen, while you scroll it |
 | `⇧⌘T` | copies the text in a portion of the screen |
+| `⌥⇧⌘R` | records a portion, a window or a display; again, it stops |
 | `⇧⌘H` | shows the history |
 
 All of them can be changed in the settings.
@@ -60,6 +61,32 @@ scroll back up a little and it goes on. `Return` copies the result.
 What stays in place at the top or the bottom, such as a header, is in the picture once. Pages are joined
 only downwards, and up to 30,000 pixels.
 
+## Recordings
+
+<img src="docs/recording.png" width="280" alt="The panel of a recording that has ended, with a frame of it, its length and the buttons to open it, to find it and to copy it">
+
+Press `⌥⇧⌘R` and select as for a capture: drag for a portion, click for a window or an empty place for its
+display, or press `F`. After a count to three it begins. The potato turns red, with the time beside it, and
+its menu can stop, pause and discard the recording. The same shortcut stops it too. `Esc` cancels only the
+count, as later it belongs to the app that is recorded.
+
+It ends as an MP4 file (H.264) beside the saved captures. A panel shows it for a while: drag its picture to
+where you want the file, or open, find or copy it. macOS opens it with QuickTime Player, where `⌘T` trims
+its ends. A discarded recording goes to the Trash.
+
+- What is recorded is a place on one display. A window that moves away isn't followed.
+- No window of Shotato is in the movie, not even pinned pictures. The time in the menu bar can't be left out
+  by itself, so neither is the menu bar, unless you want it in the settings.
+- The settings have the pointer, a circle where you click, the sound of the Mac and the microphone. The last
+  two are off at first, and macOS asks for the microphone when you turn it on.
+- With both sounds, each has a track of its own. QuickTime Player plays them together, but browsers play only
+  the first one, which is the microphone.
+
+The file is written in pieces of two seconds that can be played on their own. If Shotato or the Mac is cut
+off, what was recorded up to the last piece is there, and Shotato shows it the next time that it's opened. A
+recording ends by itself, and is saved, when the Mac goes to sleep, when macOS stops it, as it does when the
+display is unplugged, and when less than 500 MB are left on the disk.
+
 ## Pinned pictures
 
 A pinned picture stays above the windows of all apps, on all spaces. Drag it to move it, scroll on it to
@@ -77,23 +104,23 @@ was hidden in a capture is hidden there too. The settings can turn the history o
 
 ## Sounds
 
-Shotato makes a short sound when it takes a picture, when it copies one from the history or a text, and
-when it deletes one. They are sounds of macOS, as loud as its alerts, and silent when *Play user interface
+Shotato makes a short sound when it takes a picture, when it copies one from the history or a text, when it
+deletes one, and when a recording ends. They are sounds of macOS, as loud as its alerts, and silent when *Play user interface
 sound effects* is off in System Settings. The settings of Shotato can turn them off too.
 
 ## Settings
 
-![The settings, with the history, the folder and the shortcuts](docs/settings.png)
+![The settings, with the history, the folder, the recordings and the shortcuts](docs/settings.png)
 
 They are in the menu of the potato. Click a shortcut and press the new keys: `⌫` leaves the command without
 any, and `Esc` leaves it as it was. To replace an app that you already use, take the keys away from it
 first.
 
-Shotato never uses the network, and macOS reads text on your Mac.
+Shotato never uses the network, and macOS reads text and encodes recordings on your Mac.
 
 ## Build
 
-It needs macOS 14 or later, an Apple silicon Mac, the Xcode Command Line Tools and
+It needs macOS 15 or later, an Apple silicon Mac, the Xcode Command Line Tools and
 [Blood](https://github.com/anomalyco/blood), in the version that `package.blood` names.
 
 ```sh

@@ -19,25 +19,36 @@ pub fn potato_outline(center: Point, size: f64) -> Vec<Point> {
 /// Its eyes, as places from the center and radii, for a potato that is 1 wide.
 pub const EYES: [(f64, f64, f64); 5] = [(-0.2, 0.02, 0.034), (0.02, -0.14, 0.028), (0.13, 0.06, 0.036), (-0.06, 0.17, 0.026), (0.27, -0.14, 0.026)]
 
-/// A potato in one color with holes for eyes, as macOS wants icons in the menu bar. A `blind` one is crossed out.
-pub fn menu_icon(blind: bool) -> Option<Obj> needs { Mac, Desk, std.Unsafe } {
-    let .Some(picture) = menu_picture(blind) else { return .None }
+/// How the potato in the menu bar looks.
+@derive(Copy, Eq, Show)
+pub enum Face {
+    Calm
+    /// Crossed out, while it can't see the screen.
+    Blind
+    /// Red, while it records.
+    Filming
+}
+
+/// A potato in one color with holes for eyes, as macOS wants icons in the menu bar.
+pub fn menu_icon(face: Face) -> Option<Obj> needs { Mac, Desk, std.Unsafe } {
+    let .Some(picture) = menu_picture(face) else { return .None }
     defer Mac.release_cf(picture)
     let image = Desk.image_from(Desk.alloc(Mac.image_class()), picture, MENU_ICON.size())
-    Desk.set_template(image, true)
+    // macOS gives its own color to the others.
+    Desk.set_template(image, face != .Filming)
     .Some(image)
 }
 
 priv const MENU_ICON: Rect = Rect { x: 0.0, y: 0.0, w: 20.0, h: 18.0 }
 
 /// The picture in that icon. Whoever asks releases it.
-pub fn menu_picture(blind: bool) -> Option<Obj> needs { Mac, std.Unsafe } {
+pub fn menu_picture(face: Face) -> Option<Obj> needs { Mac, std.Unsafe } {
     let area = MENU_ICON
     let .Some(c) = Canvas.open(area, 2.0, .None) else { return .None }
     defer c.close()
-    c.polygon(potato_outline(area.center(), 19.0), BLACK, 1.0)
+    c.polygon(potato_outline(area.center(), 19.0), if face == .Filming { PAINTS[0] } else { BLACK }, 1.0)
     for (x, y, r) in EYES { c.erase_dot(area.center().offset(x * 19.0, y * 19.0), r * 19.0 * 1.35) }
-    if blind {
+    if face == .Blind {
         let from = Point { x: 3.0, y: 1.5 }
         let to = Point { x: 17.0, y: 16.5 }
         c.erase_line(from, to, 5.0)

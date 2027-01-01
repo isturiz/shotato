@@ -8,9 +8,11 @@ pub enum Sound {
     /// Something that was there before, or a text, is on the clipboard or in a file.
     Copied
     Removed
+    /// A recording has ended.
+    Filmed
 }
 
-pub const SOUNDS: [Sound; 3] = [.Taken, .Copied, .Removed]
+pub const SOUNDS: [Sound; 4] = [.Taken, .Copied, .Removed, .Filmed]
 
 pub fn Sound.file(s: Sound) -> str {
     let system = "/System/Library/Components/CoreAudio.component/Contents/SharedSupport/SystemSounds"
@@ -18,6 +20,7 @@ pub fn Sound.file(s: Sound) -> str {
         .Taken => "$system/system/Screen Capture.aif"
         .Copied => "/System/Library/Sounds/Pop.aiff"
         .Removed => "$system/dock/drag to trash.aif"
+        .Filmed => "$system/system/end_record.caf"
     }
 }
 

@@ -8,6 +8,8 @@ pub struct Preferences {
     priv hand: Obj
     priv sounds: Obj
     priv folder: Obj
+    /// What goes into recordings, in the order of `RECIPE`.
+    priv recipe: Vec<Obj>
     /// The buttons with the keys, one for each of `SHORTCUTS`.
     priv keys: Vec<Obj>
     /// The command that waits for its new keys.
@@ -19,9 +21,12 @@ pub struct Preferences {
 @derive(Copy)
 pub struct Hearer { pub target: Obj, pub action: Selector }
 
-priv const WIDTH: f64 = 480.0
-priv const HEIGHT: f64 = 612.0
+priv const HEIGHT: f64 = 412.0
+/// The settings are at the left, and the shortcuts at the right.
+priv const COLUMN: f64 = 400.0
 priv const LEFT_EDGE: f64 = 24.0
+priv const RIGHT_EDGE: f64 = LEFT_EDGE + COLUMN + 40.0
+priv const WIDTH: f64 = RIGHT_EDGE + COLUMN + 24.0
 priv const ROW: f64 = 32.0
 
 /// Puts a control at a place from the top left corner of the window, which counts from its bottom.
@@ -30,10 +35,10 @@ priv fn place(window: Obj, control: Obj, r: Rect) needs { Desk } {
     Desk.add_view(Desk.content(window), control)
 }
 
-priv fn heading(window: Obj, text: str, y: f64) needs { Mac, Desk } {
+priv fn heading(window: Obj, text: str, x: f64, y: f64) needs { Mac, Desk } {
     let label = Desk.label(Desk.label_class(), ns(text))
     Desk.set_font(label, Mac.font(Mac.font_class(), 13.0, 0.4))
-    place(window, label, Rect { x: LEFT_EDGE, y, w: WIDTH - LEFT_EDGE * 2.0, h: 18.0 })
+    place(window, label, Rect { x, y, w: COLUMN, h: 18.0 })
 }
 
 priv fn note(window: Obj, text: str, r: Rect) -> Obj needs { Mac, Desk } {
@@ -53,11 +58,33 @@ priv fn button(window: Obj, h: Hearer, title: str, number: i64, r: Rect) -> Obj 
     b
 }
 
-priv fn checkbox(window: Obj, h: Hearer, title: str, c: Command, y: f64) -> Obj needs { Mac, Desk } {
+priv fn checkbox(window: Obj, h: Hearer, title: str, c: Command, r: Rect) -> Obj needs { Mac, Desk } {
     let b = Desk.new_box(Desk.button_class(), ns(title), h.target, h.action)
     Desk.set_tag(b, c.number())
-    place(window, b, Rect { x: LEFT_EDGE, y, w: WIDTH - LEFT_EDGE * 2.0, h: 20.0 })
+    place(window, b, r)
     b
+}
+
+/// A line of the left column.
+priv fn row(y: f64) -> Rect { Rect { x: LEFT_EDGE, y, w: COLUMN, h: 20.0 } }
+
+/// The commands that change what goes into recordings, by pairs.
+priv const RECIPE: [Command; 6] = [.FilmPointer, .FilmClicks, .FilmSound, .FilmVoice, .FilmCount, .FilmMenuBar]
+
+priv fn recipe_title(c: Command, spanish: bool) -> str {
+    match c {
+        .FilmPointer => if spanish { "Mostrar el puntero" } else { "Show the pointer" }
+        .FilmClicks => if spanish { "Mostrar los clics" } else { "Show clicks" }
+        .FilmSound => if spanish { "Sonido del Mac" } else { "Sound of the Mac" }
+        .FilmVoice => if spanish { "Micrófono" } else { "Microphone" }
+        .FilmCount => if spanish { "Contar hasta tres antes" } else { "Count to three first" }
+        .FilmMenuBar => if spanish { "Incluir la barra de menús" } else { "Include the menu bar" }
+        _ => ""
+    }
+}
+
+priv fn Recipe.has(r: Recipe, c: Command) -> bool {
+    match c { .FilmPointer => r.pointer, .FilmClicks => r.clicks, .FilmSound => r.sound, .FilmVoice => r.voice, .FilmCount => r.counts, .FilmMenuBar => r.menu_bar, _ => false }
 }
 
 pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences needs { Mac, Desk } {
@@ -67,31 +94,40 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
     Desk.set_title(window, ns(if spanish { "Ajustes de Shotato" } else { "Shotato Settings" }))
     Desk.center(window)
 
-    heading(window, if spanish { "General" } else { "General" }, 20.0)
-    let login = checkbox(window, h, if spanish { "Abrir al iniciar sesión" } else { "Open at login" }, .OpenAtLogin, 46.0)
-    let hand = checkbox(window, h, if spanish { "Empezar con la última herramienta y su color" } else { "Start with the last tool and its color" }, .RememberHand, 74.0)
-    let sounds = checkbox(window, h, if spanish { "Reproducir sonidos" } else { "Play sounds" }, .PlaySounds, 102.0)
-    let history = checkbox(window, h, if spanish { "Guardar un historial con las últimas $KEPT capturas" } else { "Keep a history of the last $KEPT captures" }, .KeepHistory, 130.0)
+    heading(window, "General", LEFT_EDGE, 20.0)
+    let login = checkbox(window, h, if spanish { "Abrir al iniciar sesión" } else { "Open at login" }, .OpenAtLogin, row(46.0))
+    let hand = checkbox(window, h, if spanish { "Empezar con la última herramienta y su color" } else { "Start with the last tool and its color" }, .RememberHand, row(74.0))
+    let sounds = checkbox(window, h, if spanish { "Reproducir sonidos" } else { "Play sounds" }, .PlaySounds, row(102.0))
+    let history = checkbox(window, h, if spanish { "Guardar un historial con las últimas $KEPT capturas" } else { "Keep a history of the last $KEPT captures" }, .KeepHistory, row(130.0))
     let _ = button(window, h, if spanish { "Vaciar historial…" } else { "Empty History…" }, Command.EmptyPast.number(), Rect { x: LEFT_EDGE, y: 156.0, w: 150.0, h: 28.0 })
 
-    heading(window, if spanish { "Guardar las capturas en" } else { "Save captures in" }, 198.0)
-    let folder = note(window, "", Rect { x: LEFT_EDGE, y: 222.0, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
+    heading(window, if spanish { "Guardar capturas y grabaciones en" } else { "Save captures and recordings in" }, LEFT_EDGE, 198.0)
+    let folder = note(window, "", Rect { x: LEFT_EDGE, y: 222.0, w: COLUMN, h: 16.0 })
     let _ = button(window, h, if spanish { "Elegir carpeta…" } else { "Choose Folder…" }, Command.ChooseFolder.number(), Rect { x: LEFT_EDGE, y: 244.0, w: 150.0, h: 28.0 })
     let _ = button(window, h, if spanish { "Usar la de macOS" } else { "Use macOS Folder" }, Command.SystemFolder.number(), Rect { x: LEFT_EDGE + 158.0, y: 244.0, w: 160.0, h: 28.0 })
 
-    heading(window, if spanish { "Atajos" } else { "Shortcuts" }, 288.0)
+    heading(window, if spanish { "Grabaciones" } else { "Recordings" }, LEFT_EDGE, 288.0)
+    let recipe: Vec<Obj> = []
+    for i in 0..RECIPE.len() {
+        let c = RECIPE[i]
+        let half = COLUMN / 2.0
+        recipe.push(checkbox(window, h, recipe_title(c, spanish), c, Rect { x: LEFT_EDGE + (i % 2).to_f64() * half, y: 314.0 + (i / 2).to_f64() * 28.0, w: half, h: 20.0 }))
+        if c == .FilmMenuBar { Desk.set_tip(recipe[i], ns(if spanish { "El tiempo de la grabación, que Shotato muestra en ella, también saldrá en el vídeo." } else { "The time of the recording, which Shotato shows in it, will be in the video too." })) }
+    }
+
+    heading(window, if spanish { "Atajos" } else { "Shortcuts" }, RIGHT_EDGE, 20.0)
     let keys: Vec<Obj> = []
     for i in 0..SHORTCUTS.len() {
-        let y = 312.0 + i.to_f64() * ROW
+        let y = 44.0 + i.to_f64() * ROW
         let label = Desk.label(Desk.label_class(), ns(SHORTCUTS[i].title(spanish)))
-        place(window, label, Rect { x: LEFT_EDGE, y: y + 5.0, w: 250.0, h: 18.0 })
-        keys.push(button(window, h, "", NEW_KEYS + SHORTCUTS[i].number(), Rect { x: WIDTH - LEFT_EDGE - 170.0, y, w: 170.0, h: 28.0 }))
+        place(window, label, Rect { x: RIGHT_EDGE, y: y + 5.0, w: 220.0, h: 18.0 })
+        keys.push(button(window, h, "", NEW_KEYS + SHORTCUTS[i].number(), Rect { x: RIGHT_EDGE + COLUMN - 170.0, y, w: 170.0, h: 28.0 }))
     }
-    let under = 312.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
-    let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: LEFT_EDGE, y: under, w: WIDTH - LEFT_EDGE * 2.0, h: 16.0 })
-    let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: LEFT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
+    let under = 44.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
+    let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: RIGHT_EDGE, y: under, w: COLUMN, h: 16.0 })
+    let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: RIGHT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
 
-    let p = Preferences { window, login, history, hand, sounds, folder, keys, spanish }
+    let p = Preferences { window, login, history, hand, sounds, folder, recipe, keys, spanish }
     p.refresh(s, [])
     p
 }
@@ -102,6 +138,7 @@ pub fn Preferences.refresh(p: Preferences, s: Settings, refused: Vec<Command>) n
     Desk.set_checked(p.history, if s.keeps_history { 1 } else { 0 })
     Desk.set_checked(p.hand, if s.remembers_hand { 1 } else { 0 })
     Desk.set_checked(p.sounds, if s.plays_sounds { 1 } else { 0 })
+    for i in 0..RECIPE.len() { Desk.set_checked(p.recipe[i], if s.recipe.has(RECIPE[i]) { 1 } else { 0 }) }
     Desk.set_text(p.folder, ns(match s.folder {
         .Some(path) => path.clone()
         .None => "${system_folder()}  ·  macOS"

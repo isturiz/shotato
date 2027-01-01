@@ -1,0 +1,452 @@
+/// Records a part of a display to a movie. macOS gives the frames and the sounds, encodes them and writes the file.
+///
+/// ScreenCaptureKit can write a file by itself too, but with a full disk nothing of that one can be played. This one is written in pieces of two seconds, each of them whole: whatever happens to Shotato, to the disk or to the Mac, what is there can be played up to the last piece.
+namespace shotato
+
+/// A moment as Core Media counts it. Here always in nanoseconds since the Mac started.
+@derive(Copy) @repr(C)
+priv struct Moment { value: i64, scale: i32, flags: u32, epoch: i64 }
+
+/// How long a sample lasts, when it's shown, and when it's decoded: three moments, one after the other.
+@repr(C)
+priv struct Timing {
+    length: i64, length_scale: i32, length_flags: u32, length_epoch: i64
+    shown: i64, shown_scale: i32, shown_flags: u32, shown_epoch: i64
+    decoded: i64, decoded_scale: i32, decoded_flags: u32, decoded_epoch: i64
+}
+
+/// What the film needs to go on from one sample to the next. Samples come on another thread, so only who has the lock touches it. Objects are 0 when they aren't there.
+@derive(Copy) @repr(C)
+priv struct Tape {
+    /// The first one, as it's read alone.
+    lock: Signal
+    writer: u64
+    picture: u64
+    sound: u64
+    voice: u64
+    /// The last frame, which is written again while nothing moves.
+    last: u64
+    /// When the first frame was shown. 0 before it.
+    began: i64
+    /// How long all pauses took.
+    away: i64
+    /// When the pause of now began. 0 without one.
+    paused: i64
+    /// When the last pause ended.
+    resumed: i64
+    /// When the last written frame was shown, without the pauses.
+    shown: i64
+    /// Not 0 when nothing more is written: the error of macOS, or 1 when it was wanted.
+    ended: i64
+}
+
+@target(os: "macos")
+pub extern service Films {
+    // What ScreenCaptureKit takes
+    @objc("setCapturesAudio:") fn take_sound(o: Obj, on: bool)
+    @objc("setExcludesCurrentProcessAudio:") fn leave_own_sound(o: Obj, on: bool)
+    @objc("setCaptureMicrophone:") fn take_voice(o: Obj, on: bool)
+    @objc("setShowMouseClicks:") fn show_clicks(o: Obj, on: bool)
+    @objc("setColorSpaceName:") fn set_colors(o: Obj, name: Obj)
+    @objc("setIncludeMenuBar:") fn take_menu_bar(filter: Obj, on: bool)
+    @objc_class("SCStream") fn stream_class() -> Obj
+    @objc("initWithFilter:configuration:delegate:") fn init_stream(new: Obj, filter: Obj, settings: Obj, teller: Obj) -> Obj
+    @objc("addStreamOutput:type:sampleHandlerQueue:error:") fn give(s: Obj, to: Obj, kind: i64, queue: Obj, error: u64) -> bool
+    @objc("startCaptureWithCompletionHandler:") fn start(s: Obj, done: objc.OnceBlock<fn(Option<Obj>) -> ()>)
+    @objc("stopCaptureWithCompletionHandler:") fn stop(s: Obj, done: objc.OnceBlock<fn(Option<Obj>) -> ()>)
+    @objc("code") fn code(error: Obj) -> i64
+
+    // The object that hears of it
+    fn new_teller(cls: Obj, extra: u64) -> Obj = "class_createInstance"
+    fn tape_of(teller: Obj) -> std.ffi.MutPtr<Tape> = "object_getIndexedIvars"
+    fn lock_of(teller: Obj) -> std.ffi.MutPtr<Signal> = "object_getIndexedIvars"
+    fn add_samples(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj, Obj, i64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    fn add_end(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("shotato_film_sample") fn sample_taken() -> std.ffi.CFn<fn(Obj, Selector, Obj, Obj, i64) -> ()>
+    @c_symbol("shotato_film_end") fn stream_ended() -> std.ffi.CFn<fn(Obj, Selector, Obj, Obj) -> ()>
+    fn new_queue(name: std.ffi.CStr, how: u64) -> Obj = "dispatch_queue_create"
+    fn host_now(clock: u32) -> u64 = "clock_gettime_nsec_np"
+
+    // Samples
+    fn image_of(sample: Obj) -> Option<Obj> = "CMSampleBufferGetImageBuffer"
+    fn timing_of(sample: Obj, i: i64, mut out: Timing) -> i32 = "CMSampleBufferGetSampleTimingInfo"
+    fn moved(how: u64, sample: Obj, count: i64, timing: Timing, mut out: u64) -> i32 = "CMSampleBufferCreateCopyWithNewTiming"
+    fn in_scale(move m: Moment, scale: i32, round: u32) -> Moment = "CMTimeConvertScale"
+
+    // The file
+    @objc_class("AVAssetWriter") fn writer_class() -> Obj
+    @objc("initWithURL:fileType:error:") fn init_writer(new: Obj, url: Obj, kind: Obj, error: u64) -> Option<Obj>
+    @objc("setMovieFragmentInterval:") fn set_pieces(w: Obj, move every: Moment)
+    @objc_class("AVAssetWriterInput") fn input_class() -> Obj
+    @objc("initWithMediaType:outputSettings:") fn init_input(new: Obj, kind: Obj, how: Obj) -> Obj
+    @objc("setExpectsMediaDataInRealTime:") fn set_live(i: Obj, on: bool)
+    @objc("addInput:") fn add_input(w: Obj, i: Obj)
+    @objc("startWriting") fn start_writing(w: Obj) -> bool
+    @objc("startSessionAtSourceTime:") fn begin_at(w: Obj, move at: Moment)
+    @objc("endSessionAtSourceTime:") fn end_at(w: Obj, move at: Moment)
+    @objc("isReadyForMoreMediaData") fn is_ready(i: Obj) -> bool
+    @objc("appendSampleBuffer:") fn append(i: Obj, sample: Obj) -> bool
+    @objc("markAsFinished") fn close_input(i: Obj)
+    @objc_block("once") fn on_written(f: () -> ()) -> objc.OnceBlock<fn() -> ()>
+    @objc("finishWritingWithCompletionHandler:") fn finish(w: Obj, done: objc.OnceBlock<fn() -> ()>)
+    @objc("cancelWriting") fn give_up(w: Obj)
+    @objc("status") fn status(w: Obj) -> i64
+    @objc("error") fn error(w: Obj) -> Option<Obj>
+    @objc_class("NSNumber") fn number_class() -> Obj
+    @objc("numberWithLongLong:") fn number(cls: Obj, n: i64) -> Obj
+    @objc("numberWithBool:") fn yes_or_no(cls: Obj, on: bool) -> Obj
+
+    // A file that is there
+    @objc_class("AVURLAsset") fn movie_class() -> Obj
+    @objc("URLAssetWithURL:options:") fn movie(cls: Obj, url: Obj, options: Option<Obj>) -> Obj
+    @objc("isPlayable") fn is_playable(m: Obj) -> bool
+    @objc("duration") fn length(m: Obj) -> Moment
+    @objc_class("AVAssetImageGenerator") fn painter_class() -> Obj
+    @objc("assetImageGeneratorWithAsset:") fn painter(cls: Obj, m: Obj) -> Obj
+    @objc("setMaximumSize:") fn set_largest(p: Obj, move size: Size)
+    @objc("copyCGImageAtTime:actualTime:error:") fn paint(p: Obj, move at: Moment, actual: u64, error: u64) -> Option<Obj>
+
+    // The Mac stays awake meanwhile
+    @objc_class("NSProcessInfo") fn process_class() -> Obj
+    @objc("processInfo") fn process(cls: Obj) -> Obj
+    @objc("beginActivityWithOptions:reason:") fn stay_awake(p: Obj, how: u64, why: Obj) -> Obj
+    @objc("endActivity:") fn may_sleep(p: Obj, activity: Obj)
+
+    // The microphone
+    @objc_class("AVCaptureDevice") fn device_class() -> Obj
+    @objc("authorizationStatusForMediaType:") fn allowed(cls: Obj, kind: Obj) -> i64
+    @objc_block("once") fn on_answer(f: (bool) -> ()) -> objc.OnceBlock<fn(bool) -> ()>
+    @objc("requestAccessForMediaType:completionHandler:") fn ask_for(cls: Obj, kind: Obj, done: objc.OnceBlock<fn(bool) -> ()>)
+}
+
+/// The kinds of samples, as ScreenCaptureKit counts them.
+priv const PICTURE: i64 = 0
+priv const SOUND: i64 = 1
+priv const VOICE: i64 = 2
+
+/// What a writer says of itself.
+priv const WRITING: i64 = 1
+priv const WRITTEN: i64 = 2
+
+/// Each piece of the file, in nanoseconds.
+priv const PIECE: i64 = 2_000_000_000
+/// While nothing moves, a frame is written again after this long. Without it, a still screen would leave nothing in the file.
+priv const STILL: i64 = 1_000_000_000
+/// A frame that was written again is this much older than now, as a new one may still be on its way.
+priv const BEHIND: i64 = 100_000_000
+
+priv fn moment(ns: i64) -> Moment { Moment { value: ns, scale: 1_000_000_000, flags: 1, epoch: 0 } }
+
+priv fn host_now() -> i64 needs { Films } { Films.host_now(8).to_i64() }
+
+/// The writer, or an input of it.
+priv fn held(raw: u64) -> Obj { Obj { raw } }
+
+/// Nothing more is written after an error, and the main loop hears of it. The movie ends here, also if it takes long to close it.
+priv fn Tape.fail(mut t: Tape, error: Option<Obj>) needs { Mac, Screens, Desk, Films } {
+    if t.ended != 0 { return }
+    let code = if error is .Some(e) { Films.code(e) } else { -1 }
+    t.ended = if code == 0 || code == 1 { -1 } else { code }
+    if t.paused == 0 { t.paused = host_now() }
+    tell(Command.FilmEnded.number())
+}
+
+/// Writes a sample as if it were shown at `at`, and says whether it could.
+priv fn Tape.write(mut t: Tape, input: u64, sample: Obj, at: i64) -> bool needs { Mac, Screens, Desk, Films } {
+    if Films.status(held(t.writer)) != WRITING { t.fail(Films.error(held(t.writer))); return false }
+    // When the encoder or the disk can't follow, one is left out.
+    if !Films.is_ready(held(input)) { return false }
+    let timing = NO_TIMING
+    if Films.timing_of(sample, 0, mut timing) != 0 { return false }
+    let copy: u64 = 0
+    let when = Timing { shown: at, shown_scale: 1_000_000_000, shown_flags: 1, shown_epoch: 0, decoded: 0, decoded_scale: 0, decoded_flags: 0, decoded_epoch: 0, ..timing }
+    if Films.moved(0, sample, 1, when, mut copy) != 0 || copy == 0 { return false }
+    defer Mac.release_cf(held(copy))
+    if Films.append(held(input), held(copy)) { return true }
+    t.fail(Films.error(held(t.writer)))
+    false
+}
+
+priv const NO_TIMING: Timing = Timing { length: 0, length_scale: 0, length_flags: 0, length_epoch: 0, shown: 0, shown_scale: 0, shown_flags: 0, shown_epoch: 0, decoded: 0, decoded_scale: 0, decoded_flags: 0, decoded_epoch: 0 }
+
+/// Writes the last frame, as it's seen at `at`.
+priv fn Tape.show(mut t: Tape, at: i64) needs { Mac, Screens, Desk, Films } {
+    if t.ended != 0 || t.began == 0 || t.paused != 0 || at < t.resumed { return }
+    let when = at - t.away
+    if when <= t.shown { return }
+    if t.write(t.picture, held(t.last), when) { t.shown = when }
+}
+
+/// Shows the last frame again when nothing has moved for a while.
+priv fn Tape.hold(mut t: Tape, now: i64) needs { Mac, Screens, Desk, Films } { if now - t.away - t.shown > STILL { t.show(now - BEHIND) } }
+
+priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Desk, Films } {
+    if t.ended != 0 { return }
+    let timing = NO_TIMING
+    if Films.timing_of(sample, 0, mut timing) != 0 { return }
+    let at = Films.in_scale(Moment { value: timing.shown, scale: timing.shown_scale, flags: timing.shown_flags, epoch: timing.shown_epoch }, 1_000_000_000, 1).value
+    if kind == PICTURE {
+        // One without an image only says that nothing has moved.
+        if Films.image_of(sample) is .None { return }
+        // Also during a pause, as what comes after it begins with what is seen then.
+        if t.last != 0 { Mac.release_cf(held(t.last)) }
+        t.last = Mac.retain_cf(sample).raw
+        if t.began == 0 {
+            Films.begin_at(held(t.writer), moment(at))
+            t.began = at
+        }
+        t.show(at)
+        return
+    }
+    if t.began == 0 || t.paused != 0 || at < t.resumed { return }
+    let input = if kind == SOUND { t.sound } else { t.voice }
+    if input == 0 { return }
+    let _ = t.write(input, sample, at - t.away)
+    if t.ended == 0 { t.hold(at) }
+}
+
+/// Gives the tape to one of the threads, and lets the other wait.
+priv fn with_tape(teller: Obj, change: (mut Tape) -> ()) needs { Screens, Films, std.Unsafe } {
+    let lock = Films.lock_of(teller).read()
+    let _ = Screens.wait(lock, std.u64.MAX)
+    let at = Films.tape_of(teller)
+    let t = at.read()
+    change(mut t)
+    at.write(t)
+    let _ = Screens.signal(lock)
+}
+
+@c_fn("shotato_film_sample")
+pub fn on_sample(this: Obj, _s: Selector, _stream: Obj, sample: Obj, kind: i64) {
+    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films } {
+        let pool = Mac.pool_push()
+        defer Mac.pool_pop(pool)
+        with_tape(this) { t => t.take(sample, kind) }
+    } }
+}
+
+/// macOS ended the stream by itself.
+@c_fn("shotato_film_end")
+pub fn on_stream_end(this: Obj, _s: Selector, _stream: Obj, error: Obj) {
+    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films } {
+        with_tape(this) { t => t.fail(.Some(error)) }
+    } }
+}
+
+/// The class of the objects that hear of samples. To be called once.
+pub fn make_teller_class() -> Obj needs { Desk, Films } {
+    let .Some(cls) = Desk.new_class(Desk.object_class(), c"ShotatoFilm", 0) else { return Desk.object_class() }
+    let _ = Films.add_samples(cls, Desk.selector(c"stream:didOutputSampleBuffer:ofType:"), Films.sample_taken(), c"v@:@^{opaqueCMSampleBuffer=}q")
+    let _ = Films.add_end(cls, Desk.selector(c"stream:didStopWithError:"), Films.stream_ended(), c"v@:@@")
+    Desk.finish_class(cls)
+    cls
+}
+
+/// What goes into a recording.
+@derive(Copy, Eq, Show)
+pub struct Recipe {
+    pub pointer: bool
+    /// A circle where the mouse is pressed.
+    pub clicks: bool
+    /// The menu bar. Shotato shows the time in it, and macOS can't leave only that out.
+    pub menu_bar: bool
+    /// What the Mac plays.
+    pub sound: bool
+    /// The microphone.
+    pub voice: bool
+    /// Counts to three before it begins.
+    pub counts: bool
+}
+
+@derive(Copy)
+pub struct Film {
+    priv stream: Obj
+    pub teller: Obj
+    priv queue: Obj
+    /// What keeps the Mac awake.
+    priv awake: Option<Obj>
+}
+
+priv fn setting(d: Obj, key: str, n: i64) needs { Mac, Films } { Mac.put(d, Films.number(Films.number_class(), n), ns(key)) }
+
+priv fn Film.input(writer: Obj, kind: str, how: Obj) -> Obj needs { Mac, Desk, Films } {
+    let i = Films.init_input(Desk.alloc(Films.input_class()), ns(kind), how)
+    Films.set_live(i, true)
+    Films.add_input(writer, i)
+    i
+}
+
+priv fn sound_input(writer: Obj) -> u64 needs { Mac, Desk, Films } {
+    let how = Mac.dictionary(Mac.dictionary_class())
+    // 'aac '
+    setting(how, "AVFormatIDKey", 0x61616320)
+    setting(how, "AVSampleRateKey", 48000)
+    setting(how, "AVNumberOfChannelsKey", 2)
+    setting(how, "AVEncoderBitRateKey", 160000)
+    Film.input(writer, "soun", how).raw
+}
+
+/// The file, ready to be written. `None` when it can't be: there is no such folder, or no room.
+priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tape> needs { Mac, Screens, Desk, Films } {
+    let .Some(writer) = Films.init_writer(Desk.alloc(Films.writer_class()), Desk.file_url(Desk.url_class(), ns(path)), ns("public.mpeg-4"), 0) else { return .None }
+    Films.set_pieces(writer, moment(PIECE))
+    let how = Mac.dictionary(Mac.dictionary_class())
+    Mac.put(how, ns("avc1"), ns("AVVideoCodecKey"))
+    setting(how, "AVVideoWidthKey", size.0.to_i64())
+    setting(how, "AVVideoHeightKey", size.1.to_i64())
+    // Frames that wait for later ones don't fit in the pieces.
+    let encoder = Mac.dictionary(Mac.dictionary_class())
+    Mac.put(encoder, Films.yes_or_no(Films.number_class(), false), ns("AllowFrameReordering"))
+    Mac.put(how, encoder, ns("AVVideoCompressionPropertiesKey"))
+    let picture = Film.input(writer, "vide", how).raw
+    // The voice goes first, for those that play only one of them.
+    let voice = if recipe.voice { sound_input(writer) } else { 0 }
+    let sound = if recipe.sound { sound_input(writer) } else { 0 }
+    let t = Tape { lock: Screens.new_signal(1), writer: writer.raw, picture, sound, voice, last: 0, began: 0, away: 0, paused: 0, resumed: 0, shown: 0, ended: 0 }
+    if Films.start_writing(writer) { return .Some(t) }
+    t.release()
+    .None
+}
+
+/// The last thing that a tape does: no sample is written after it.
+priv fn Tape.close(mut t: Tape) needs { Films } {
+    if t.ended == 0 { t.ended = 1 }
+    let writer = held(t.writer)
+    if Films.status(writer) != WRITING { return }
+    if t.began == 0 { Films.give_up(writer); return }
+    let now = if t.paused != 0 { t.paused } else { host_now() }
+    Films.end_at(writer, moment(std.num.max(now - t.away, t.shown)))
+    for i in [t.picture, t.sound, t.voice] { if i != 0 { Films.close_input(held(i)) } }
+}
+
+priv fn Tape.release(t: Tape) needs { Mac } { for o in [t.last, t.picture, t.sound, t.voice, t.writer] { if o != 0 { Mac.release_cf(held(o)) } } }
+
+/// Starts to record a part of a display to a new file, without the windows of Shotato. `None` when macOS or the disk don't let it.
+pub fn Film.start(cls: Obj, display: Display, part: Rect, path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
+    let .Some(camera) = outer_camera(display) else { return .None }
+    defer camera.put_away()
+    Film.roll(cls, camera, part.offset(-display.area.x, -display.area.y), film_size(part, display.scale), path, recipe)
+}
+
+/// Starts to record what a camera sees in a part of its display.
+pub fn Film.roll(cls: Obj, camera: Camera, part: Rect, size: (u64, u64), path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
+    Films.take_menu_bar(camera.filter, recipe.menu_bar)
+    let how = camera.settings
+    Screens.set_part(how, part)
+    Screens.set_width(how, size.0)
+    Screens.set_height(how, size.1)
+    Screens.set_cursor(how, recipe.pointer)
+    Films.show_clicks(how, recipe.clicks)
+    Films.set_colors(how, Mac.srgb_name().read())
+    Films.take_sound(how, recipe.sound)
+    Films.leave_own_sound(how, true)
+    Films.take_voice(how, recipe.voice)
+
+    let .Some(tape) = open_writer(path, size, recipe) else { return .None }
+    // More than a tape takes.
+    let teller = Films.new_teller(cls, 256)
+    Films.tape_of(teller).write(tape)
+    let queue = Films.new_queue(c"shotato.film", 0)
+    let stream = Films.init_stream(Screens.alloc(Films.stream_class()), camera.filter, how, teller)
+    let f = Film { stream, teller, queue, awake: .None }
+    let given = Films.give(stream, teller, PICTURE, queue, 0) && (!recipe.sound || Films.give(stream, teller, SOUND, queue, 0)) && (!recipe.voice || Films.give(stream, teller, VOICE, queue, 0))
+    let started = given && succeeds() { done => Films.start(stream, done) }
+    if started {
+        f.keep_awake()
+        return .Some(f)
+    }
+    let _ = f.stop()
+    .None
+}
+
+/// While the screen stands still, nobody touches the Mac, and it would fall asleep.
+priv fn Film.keep_awake(mut f: Film) needs { Mac, Desk, Films } {
+    // The work of a user, that lets neither the Mac nor its displays sleep by themselves.
+    f.awake = .Some(Desk.retain(Films.stay_awake(Films.process(Films.process_class()), 0xffffff | (1 << 40), ns("Recording the screen"))))
+}
+
+priv fn Film.let_sleep(mut f: Film) needs { Desk, Films } {
+    if f.awake is .Some(a) {
+        Films.may_sleep(Films.process(Films.process_class()), a)
+        Desk.release(a)
+    }
+    f.awake = .None
+}
+
+/// To be called each second: shows the last frame again when nothing moves. Gives the error of macOS when the film has ended.
+pub fn Film.tick(f: Film) -> Option<i64> needs { Everything, std.Unsafe } {
+    with_tape(f.teller) { t =>
+        if Films.status(held(t.writer)) != WRITING { t.fail(Films.error(held(t.writer))) }
+        t.hold(host_now())
+    }
+    let ended = Films.tape_of(f.teller).read().ended
+    if ended == 0 { .None } else { .Some(ended) }
+}
+
+/// Stops to write, or goes on. The movie has no gap there.
+pub fn Film.turn(mut f: Film, paused: bool) needs { Everything, std.Unsafe } {
+    if paused { f.let_sleep() } else { f.keep_awake() }
+    with_tape(f.teller) { t =>
+        let now = host_now()
+        if t.ended == 0 && paused { t.paused = now }
+        if t.ended == 0 && !paused {
+            t.away += now - t.paused
+            t.paused = 0
+            t.resumed = now
+            t.show(now)
+        }
+    }
+}
+
+/// Ends the movie and closes its file, which can take a moment. Says whether there is anything in it.
+pub fn Film.stop(mut f: Film) -> bool needs { Everything, std.Unsafe } {
+    let stream = f.stream
+    // It doesn't matter if macOS has stopped it before.
+    let _ = succeeds() { done => Films.stop(stream, done) }
+    with_tape(f.teller) { t => t.close() }
+    // Nobody else touches it now.
+    let t = Films.tape_of(f.teller).read()
+    let writer = held(t.writer)
+    if Films.status(writer) == WRITING { ends() { done => Films.finish(writer, done) } }
+    f.let_sleep()
+    t.release()
+    Desk.release(f.stream)
+    Desk.release(f.teller)
+    Desk.release(f.queue)
+    t.began != 0
+}
+
+/// Starts something, and waits until macOS says whether it went well, for ten seconds at most.
+priv fn succeeds(f: (objc.OnceBlock<fn(Option<Obj>) -> ()>) -> ()) -> bool needs { Everything, std.Unsafe } {
+    let a = Answer.new()
+    let done = Screens.on_end() { error => a.give(if error is .Some(_) { 0 } else { 1 }) }
+    f(done)
+    objc.once_block_release(move done)
+    a.read(10) == 1
+}
+
+/// Starts something, and waits until it ends, for a minute at most.
+priv fn ends(f: (objc.OnceBlock<fn() -> ()>) -> ()) needs { Everything, std.Unsafe } {
+    let a = Answer.new()
+    let done = Films.on_written() { a.give(1) }
+    f(done)
+    objc.once_block_release(move done)
+    let _ = a.read(60)
+}
+
+// The microphone
+
+@derive(Copy, Eq, Show)
+pub enum Microphone { Unasked, Allowed, Denied }
+
+pub fn microphone() -> Microphone needs { Mac, Films } {
+    let status = Films.allowed(Films.device_class(), ns("soun"))
+    if status == 3 { .Allowed } else if status == 0 { .Unasked } else { .Denied }
+}
+
+/// Makes macOS ask for the microphone. The answer comes to the main loop as `Voice`.
+pub fn ask_for_microphone() needs { Everything } {
+    let done = Films.on_answer() { _yes => tell(Command.Voice.number()) }
+    Films.ask_for(Films.device_class(), ns("soun"), done)
+    objc.once_block_release(move done)
+}

@@ -1,0 +1,165 @@
+/// A recording of the screen, from the count to three until it ends. What is seen of it isn't in the movie.
+namespace shotato
+
+pub struct Recording {
+    /// `None` while it counts.
+    priv film: Option<Film> = .None
+    pub clock: Clock
+    priv display: Display
+    pub area: Rect
+    pub path: str
+    priv recipe: Recipe
+    /// How many seconds it still counts.
+    pub left: u64
+    /// When the next second is over. `None` during a pause.
+    pub next: Option<u64>
+    /// The frame around a portion, which lets clicks through.
+    priv edge: Option<Obj>
+    /// The window with the number, and its layer.
+    pub number: Option<(Obj, Obj)>
+    priv escape: Option<u64> = .None
+}
+
+/// How far a recording got.
+@derive(Copy, Eq, Show)
+pub enum Step {
+    /// It goes on.
+    Going
+    /// It's time to begin.
+    Begin
+    Ended { why: Ending }
+}
+
+priv const NUMBER: Size = Size { w: 120.0, h: 120.0 }
+
+pub fn Recording.open(cls: Obj, display: Display, area: Rect, path: str, recipe: Recipe) -> Recording needs { Mac, Screens, Desk, std.Unsafe } {
+    let now = std.perf.now_ns()
+    // Around a whole display there is no room for a frame.
+    let edge: Option<Obj> = if area == display.area { .None } else { .Some(red_edge(cls, area, display.scale)) }
+    let r = Recording { clock: Clock { began: now }, display, area, path: path.clone(), recipe, left: if recipe.counts { 3 } else { 0 }, next: .Some(now + TICK), edge, number: .None }
+    if r.left > 0 {
+        let middle = area.center()
+        let window = float(cls, Rect { x: middle.x - NUMBER.w / 2.0, y: middle.y - NUMBER.h / 2.0, w: NUMBER.w, h: NUMBER.h }.keep_in(display.area))
+        Desk.let_clicks_through(window, true)
+        let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
+        Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: NUMBER.w, h: NUMBER.h })
+        r.number = .Some((window, layer))
+        r.draw_number()
+    }
+    r
+}
+
+/// While it counts, Escape cancels it. Later it belongs to the app that is recorded.
+pub fn Recording.show(mut r: Recording) needs { Desk } {
+    if r.edge is .Some(w) { Desk.show_quietly(w) }
+    if r.number is .Some((w, _)) {
+        r.escape = take_escape()
+        Desk.show_quietly(w)
+    }
+}
+
+pub fn Recording.is_counting(r: Recording) -> bool { r.film.is_none() }
+
+priv fn Recording.draw_number(r: Recording) needs { Mac, Desk, std.Unsafe } {
+    let .Some((_, layer)) = r.number else { return }
+    let area = Rect { x: 0.0, y: 0.0, w: NUMBER.w, h: NUMBER.h }
+    let .Some(c) = Canvas.open(area, r.display.scale, .None) else { return }
+    defer c.close()
+    c.fill(area, 28.0, BLACK, 0.72)
+    c.centered("${r.left}", area, digits_ink(72.0, 0.3, WHITE))
+    let .Some(picture) = c.picture() else { return }
+    defer Mac.release_cf(picture)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    Desk.set_contents(layer, .Some(picture))
+    Desk.commit(Desk.transaction())
+}
+
+/// To be called when `next` is over, or when macOS says that the film ended.
+pub fn Recording.step(mut r: Recording, now: u64) -> Step needs { Everything, std.Unsafe } {
+    let .Some(film) = r.film else {
+        if r.left > 1 {
+            r.left -= 1
+            r.next = .Some(now + TICK)
+            r.draw_number()
+            return .Going
+        }
+        return .Begin
+    }
+    if film.tick() is .Some(code) { return .Ended { why: Ending.of(code) } }
+    if free_space(std.path.parent(r.path) ?? "/") is .Some(free) && free < RESERVE { return .Ended { why: .Full } }
+    r.next = if r.clock.paused.is_some() { .None } else { .Some(r.clock.next(now)) }
+    .Going
+}
+
+/// Takes the number away and starts the film. Says `false` when macOS or the disk don't let it.
+pub fn Recording.begin(mut r: Recording, teller_class: Obj) -> bool needs { Everything, std.Unsafe } {
+    r.hide_number()
+    r.film = Film.start(teller_class, r.display, r.area, r.path, r.recipe)
+    let now = std.perf.now_ns()
+    r.clock = Clock { began: now }
+    r.next = .Some(now + TICK)
+    r.film.is_some()
+}
+
+/// Stops for a while, or goes on.
+pub fn Recording.turn(mut r: Recording) needs { Everything, std.Unsafe } {
+    let .Some(film) = r.film else { return }
+    let now = std.perf.now_ns()
+    r.clock.turn(now)
+    film.turn(r.clock.paused.is_some())
+    r.film = .Some(film)
+    r.next = if r.clock.paused.is_some() { .None } else { .Some(r.clock.next(now)) }
+}
+
+/// Ends it, and says whether there is a movie.
+pub fn Recording.close(mut r: Recording) -> bool needs { Everything, std.Unsafe } {
+    r.hide_number()
+    let has = false
+    if r.film is .Some(running) {
+        let film = running
+        has = film.stop()
+    }
+    r.film = .None
+    if r.edge is .Some(w) { Desk.hide(w, .None); Desk.release(w) }
+    r.edge = .None
+    has
+}
+
+priv fn Recording.hide_number(mut r: Recording) needs { Desk } {
+    free_key(r.escape)
+    r.escape = .None
+    if r.number is .Some((w, _)) { Desk.hide(w, .None); Desk.release(w) }
+    r.number = .None
+}
+
+// What is said about it
+
+/// Asked before something long is thrown away. Return leaves it as it is.
+pub fn sure_to_drop(length: str, spanish: bool) -> Question {
+    if spanish {
+        Question { title: "¿Descartar la grabación?", details: "Lleva $length. Irá a la papelera.", answers: ["Seguir grabando", "Descartar"] }
+    } else {
+        Question { title: "Discard the recording?", details: "It's $length long. It goes to the Trash.", answers: ["Keep Recording", "Discard"] }
+    }
+}
+
+/// Said when a recording can't begin.
+pub fn unstarted(folder: str, why: Ending, spanish: bool) -> Question {
+    let title = if spanish { "No se pudo empezar a grabar" } else { "The recording couldn't begin" }
+    let details = if why == .Full {
+        if spanish { "Casi no queda sitio en el disco." } else { "There is almost no room left on the disk." }
+    } else {
+        if spanish { "macOS no dejó grabar la pantalla, o no se puede escribir en $folder." } else { "macOS didn't let the screen be recorded, or nothing can be written in $folder." }
+    }
+    Question { title, details, answers: ["OK"] }
+}
+
+/// Said when the microphone is wanted and macOS doesn't give it. The second answer goes on without it.
+pub fn deafness(spanish: bool) -> Question {
+    if spanish {
+        Question { title: "Shotato no puede oír el micrófono", details: "macOS no le ha dado permiso. Actívalo en Privacidad y seguridad, en Micrófono.", answers: ["Abrir Ajustes del Sistema", "Seguir sin micrófono", "Cancelar"] }
+    } else {
+        Question { title: "Shotato can't hear the microphone", details: "macOS hasn't given it the permission. Turn it on in Privacy & Security, under Microphone.", answers: ["Open System Settings", "Go On Without It", "Cancel"] }
+    }
+}

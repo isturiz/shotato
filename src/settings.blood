@@ -9,7 +9,7 @@ pub const CONTROL: u64 = 0x40000
 pub const OPTION: u64 = 0x80000
 
 /// Shortcuts can be given to these.
-pub const SHORTCUTS: [Command; 7] = [.Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past]
+pub const SHORTCUTS: [Command; 8] = [.Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Record, .Past]
 
 @derive(Eq, Show)
 pub struct Settings {
@@ -24,15 +24,19 @@ pub struct Settings {
     pub plays_sounds: bool
     /// Where the last picture was taken.
     pub last_area: Option<Rect>
+    /// What goes into recordings.
+    pub recipe: Recipe
 }
 
-/// The keys at the start, all with Command and Shift.
+/// The keys at the start, all with Command and Shift. The one to record has Option too: without it, it reloads a page in browsers.
 pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
-    let keys: [(u32, str); 7] = [(7, "X"), (3, "F"), (1, "S"), (37, "L"), (2, "D"), (17, "T"), (4, "H")]
-    [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT, name: k.1.clone() }) for k in keys]
+    let keys: [(u32, str, u64); 8] = [(7, "X", 0), (3, "F", 0), (1, "S", 0), (37, "L", 0), (2, "D", 0), (17, "T", 0), (15, "R", OPTION), (4, "H", 0)]
+    [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT | k.2, name: k.1.clone() }) for k in keys]
 }
 
-pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None } }
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None, recipe: FIRST_RECIPE } }
+
+pub const FIRST_RECIPE: Recipe = Recipe { pointer: true, clicks: true, menu_bar: false, sound: false, voice: false, counts: true }
 
 /// What the next capture starts with.
 pub fn Settings.next_hand(s: Settings) -> Hand { if s.remembers_hand { s.hand } else { FIRST_HAND } }
@@ -163,7 +167,7 @@ pub fn read_area(text: str) -> Option<Rect> {
 priv fn Command.setting(c: Command) -> str {
     match c {
         .Portion => "shortcutPortion", .Everything => "shortcutFullScreen", .Quick => "shortcutQuick", .Last => "shortcutLast"
-        .Scroll => "shortcutScroll", .Words => "shortcutText", .Past => "shortcutHistory"
+        .Scroll => "shortcutScroll", .Words => "shortcutText", .Record => "shortcutRecord", .Past => "shortcutHistory"
         _ => ""
     }
 }
@@ -179,21 +183,32 @@ pub fn Settings.load(store: Obj) -> Settings needs { Mac, Desk } {
     s.shortcuts = move keys
     // A command that came with a new version doesn't take the keys that the user gave to another.
     s.yield_keys(fresh)
-    if Desk.setting(store, ns("keepsHistory")) is .Some(on) { s.keeps_history = text_of(on) != "0" }
+    s.keeps_history = is_on(store, "keepsHistory", s.keeps_history)
     if Desk.setting(store, ns("folder")) is .Some(path) && !text_of(path).is_empty() { s.folder = .Some(text_of(path)) }
-    if Desk.setting(store, ns("remembersHand")) is .Some(on) { s.remembers_hand = text_of(on) != "0" }
+    s.remembers_hand = is_on(store, "remembersHand", s.remembers_hand)
     if Desk.setting(store, ns("hand")) is .Some(text) && read_hand(text_of(text)) is .Some(h) { s.hand = h }
-    if Desk.setting(store, ns("playsSounds")) is .Some(on) { s.plays_sounds = text_of(on) != "0" }
+    s.plays_sounds = is_on(store, "playsSounds", s.plays_sounds)
     if Desk.setting(store, ns("lastArea")) is .Some(text) { s.last_area = read_area(text_of(text)) }
+    let first = s.recipe
+    s.recipe = Recipe {
+        pointer: is_on(store, "recordsPointer", first.pointer), clicks: is_on(store, "recordsClicks", first.clicks), menu_bar: is_on(store, "recordsMenuBar", first.menu_bar)
+        sound: is_on(store, "recordsSound", first.sound), voice: is_on(store, "recordsMicrophone", first.voice), counts: is_on(store, "countsToRecord", first.counts)
+    }
     s
 }
 
+priv fn is_on(store: Obj, key: str, first: bool) -> bool needs { Mac, Desk } { if Desk.setting(store, ns(key)) is .Some(on) { text_of(on) != "0" } else { first } }
+
+priv fn set_on(store: Obj, key: str, on: bool) needs { Mac, Desk } { Desk.set_setting(store, ns(if on { "1" } else { "0" }), ns(key)) }
+
 pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
     for i in 0..SHORTCUTS.len() { Desk.set_setting(store, ns(write_shortcut(s.shortcuts[i])), ns(SHORTCUTS[i].setting())) }
-    Desk.set_setting(store, ns(if s.keeps_history { "1" } else { "0" }), ns("keepsHistory"))
+    set_on(store, "keepsHistory", s.keeps_history)
     Desk.set_setting(store, ns(s.folder.clone() ?? ""), ns("folder"))
-    Desk.set_setting(store, ns(if s.remembers_hand { "1" } else { "0" }), ns("remembersHand"))
-    Desk.set_setting(store, ns(if s.plays_sounds { "1" } else { "0" }), ns("playsSounds"))
+    set_on(store, "remembersHand", s.remembers_hand)
+    set_on(store, "playsSounds", s.plays_sounds)
+    let r = s.recipe
+    for (key, on) in [("recordsPointer", r.pointer), ("recordsClicks", r.clicks), ("recordsMenuBar", r.menu_bar), ("recordsSound", r.sound), ("recordsMicrophone", r.voice), ("countsToRecord", r.counts)] { set_on(store, key, on) }
     s.save_hand(store)
     s.save_last_area(store)
 }
@@ -202,6 +217,16 @@ pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
 pub fn Settings.save_hand(s: Settings, store: Obj) needs { Mac, Desk } { Desk.set_setting(store, ns(write_hand(s.hand)), ns("hand")) }
 
 pub fn Settings.save_last_area(s: Settings, store: Obj) needs { Mac, Desk } { if s.last_area is .Some(r) { Desk.set_setting(store, ns(write_area(r)), ns("lastArea")) } }
+
+/// Remembers the file that is being recorded, or that there is none. If Shotato ends before the recording, it finds it the next time.
+pub fn save_film(path: str, store: Obj) needs { Mac, Desk } { Desk.set_setting(store, ns(path), ns("recording")) }
+
+/// A file whose recording didn't end.
+pub fn lost_film(store: Obj) -> Option<str> needs { Mac, Desk } {
+    let .Some(path) = Desk.setting(store, ns("recording")) else { return .None }
+    let text = text_of(path)
+    if text.is_empty() { .None } else { .Some(text) }
+}
 
 /// Where this app keeps its settings.
 pub fn own_store() -> Obj needs { Desk } { Desk.standard_defaults(Desk.defaults_class()) }
