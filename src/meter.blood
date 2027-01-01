@@ -1,0 +1,181 @@
+/// Measures a sound as it's read: how loud it's heard in each tenth of a second, and where there is speech in it. macOS has the filter and the classifier, and all of it stays on this Mac.
+namespace shotato
+
+@target(os: "macos")
+pub extern service Meters {
+    // The weight that the ear gives to each pitch
+    fn new_filter(@ptr how: [f64], sections: u64) -> u64 = "vDSP_biquad_CreateSetup"
+    fn drop_filter(filter: u64) = "vDSP_biquad_DestroySetup"
+    fn weigh(filter: u64, state: u64, from: u64, step: i64, to: u64, step_to: i64, n: u64) = "vDSP_biquad"
+    fn squares(from: u64, step: i64, mut out: f32, n: u64) = "vDSP_svesq"
+    fn pick(from: u64, to: u64, columns: u64, rows: u64, width: u64, width_to: u64) = "vDSP_mmov"
+    fn memory(n: u64, size: u64) -> u64 = "calloc"
+    fn forget(memory: u64) = "free"
+
+    // Where there is speech
+    @objc_class("AVAudioFormat") fn format_class() -> Obj
+    @objc("initStandardFormatWithSampleRate:channels:") fn init_format(new: Obj, rate: f64, channels: u32) -> Obj
+    @objc_class("AVAudioPCMBuffer") fn piece_class() -> Obj
+    @objc("initWithPCMFormat:frameCapacity:") fn init_piece(new: Obj, format: Obj, frames: u32) -> Option<Obj>
+    @objc("setFrameLength:") fn set_frames(piece: Obj, frames: u32)
+    @objc("floatChannelData") fn channels_of(piece: Obj) -> std.ffi.Ptr<u64>
+    @objc_class("SNAudioStreamAnalyzer") fn listener_class() -> Obj
+    @objc("initWithFormat:") fn init_listener(new: Obj, format: Obj) -> Obj
+    @objc_class("SNClassifySoundRequest") fn question_class() -> Obj
+    @c_symbol("SNClassifierIdentifierVersion1") fn known_sounds() -> std.ffi.Ptr<Obj>
+    @objc("initWithClassifierIdentifier:error:") fn init_question(new: Obj, which: Obj, error: u64) -> Option<Obj>
+    @objc("setWindowDuration:") fn set_window(q: Obj, move long: Moment)
+    @objc("setOverlapFactor:") fn set_overlap(q: Obj, part: f64)
+    @objc("addRequest:withObserver:error:") fn add(listener: Obj, q: Obj, who: Obj, error: u64) -> bool
+    @objc("analyzeAudioBuffer:atAudioFramePosition:") fn listen(listener: Obj, piece: Obj, at: i64)
+    @objc("completeAnalysis") fn end(listener: Obj)
+    @objc("removeAllRequests") fn clear(listener: Obj)
+    @objc("classificationForIdentifier:") fn found(result: Obj, what: Obj) -> Option<Obj>
+    @objc("confidence") fn sure(found: Obj) -> f64
+    fn class_named(name: std.ffi.CStr) -> Option<Obj> = "objc_getClass"
+    fn protocol_named(name: std.ffi.CStr) -> Option<Obj> = "objc_getProtocol"
+    fn promise(cls: Obj, protocol: Obj) -> bool = "class_addProtocol"
+    fn notes_of(listener: Obj) -> std.ffi.MutPtr<Notes> = "object_getIndexedIvars"
+    fn add_result(cls: Obj, s: Selector, f: std.ffi.CFn<fn(Obj, Selector, Obj, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod"
+    @c_symbol("shotato_heard") fn heard() -> std.ffi.CFn<fn(Obj, Selector, Obj, Obj) -> ()>
+}
+
+/// The sounds of a movie are read like this: pairs of numbers, this many each second.
+priv const RATE: u64 = 48000
+/// A tenth of a second, in pairs.
+priv const PAIRS: u64 = 4800
+priv const PAIR: u64 = 8
+
+/// The filter that the norm for radio and television gives for 48 kHz (ITU-R BS.1770): first the head of who listens, then less of the low tones.
+priv const EAR: [f64; 10] = [1.53512485958697, -2.69169618940638, 1.19839281085285, -1.69065929318241, 0.73248077421585, 1.0, -2.0, 1.0, -1.99004745483398, 0.99007225036621]
+
+pub struct Meter {
+    pub tenths: Vec<Tenth> = []
+    priv power: f64 = 0.0
+    priv peak: f32 = 0.0
+    /// What this tenth still misses, in pairs.
+    priv left: u64 = PAIRS
+    priv filter: u64
+    /// What the filter remembers of each channel, and then room for a tenth.
+    priv memory: u64
+}
+
+priv const REMEMBERED: u64 = 32
+
+pub fn Meter.open() -> Meter needs { Meters } { Meter { filter: Meters.new_filter(EAR, 2), memory: Meters.memory(REMEMBERED * 2 + PAIRS * 4, 1) } }
+
+pub fn Meter.close(m: Meter) needs { Meters } {
+    Meters.drop_filter(m.filter)
+    Meters.forget(m.memory)
+}
+
+priv fn Meter.advance(mut m: Meter, pairs: u64) {
+    m.left -= pairs
+    if m.left > 0 { return }
+    m.tenths.push(Tenth { power: (m.power / PAIRS.to_f64()).to_f32(), peak: m.peak })
+    m.power = 0.0
+    m.peak = 0.0
+    m.left = PAIRS
+}
+
+/// Nothing is heard until this pair, counted from the start.
+pub fn Meter.skip_to(mut m: Meter, pair: u64) {
+    let now = m.tenths.len() * PAIRS + PAIRS - m.left
+    while now < pair {
+        let some = std.num.min(m.left, pair - now)
+        m.advance(some)
+        now += some
+    }
+}
+
+/// Measures what is at this place of the memory.
+pub fn Meter.hear(mut m: Meter, place: u64, pairs: u64) needs { Meters, Mixer } {
+    let from = place
+    let left = pairs
+    while left > 0 {
+        let some = std.num.min(left, m.left)
+        for channel in 0u64..2 {
+            let to = m.memory + REMEMBERED * 2
+            let sum: f32 = 0.0
+            Meters.weigh(m.filter, m.memory + REMEMBERED * channel, from + channel * 4, 2, to, 1, some)
+            Meters.squares(to, 1, mut sum, some)
+            m.power += sum.to_f64()
+        }
+        let peak: f32 = 0.0
+        Mixer.loudest(from, 1, mut peak, some * 2)
+        m.peak = std.num.max(m.peak, peak)
+        m.advance(some)
+        from += some * PAIR
+        left -= some
+    }
+}
+
+/// Where the classifier writes how sure it is of speech in each window.
+@derive(Copy) @repr(C)
+priv struct Notes { place: u64, room: u64 }
+
+/// Windows of a second, each half a second after the last one.
+priv const HALF: i64 = 500_000_000
+
+@derive(Copy)
+pub struct Listener { priv listener: Obj, priv question: Obj, priv observer: Obj, priv format: Obj, priv notes: Notes }
+
+@c_fn("shotato_heard")
+pub fn on_heard(this: Obj, _s: Selector, _question: Obj, result: Obj) {
+    provide { std.Unsafe } { provide { Mac, Films, Mixer, Meters } {
+        let notes = Meters.notes_of(this).read()
+        let span = Mixer.span(result)
+        let i = ((nanoseconds(Moment { value: span.from, scale: span.from_scale, flags: span.from_flags, epoch: span.from_epoch }) + HALF / 2) / HALF).to_u64()
+        if i < notes.room && Meters.found(result, ns("speech")) is .Some(speech) { std.ffi.MutPtr.from_raw<f32>(notes.place).write_at(i, Meters.sure(speech).to_f32()) }
+    } }
+}
+
+/// The class of who hears the results. It's made once.
+priv fn observer_class() -> Obj needs { Desk, Meters } {
+    if Meters.class_named(c"ShotatoListener") is .Some(known) { return known }
+    let .Some(cls) = Desk.new_class(Desk.object_class(), c"ShotatoListener", 0) else { return Desk.object_class() }
+    let _ = Meters.add_result(cls, Desk.selector(c"request:didProduceResult:"), Meters.heard(), c"v@:@@")
+    // macOS refuses who doesn't say that it's made for this.
+    if Meters.protocol_named(c"SNResultsObserving") is .Some(p) { let _ = Meters.promise(cls, p) }
+    Desk.finish_class(cls)
+    cls
+}
+
+/// Gets ready to look for speech in a sound that lasts this many nanoseconds. `None` when macOS can't.
+pub fn Listener.open(length: u64) -> Option<Listener> needs { Desk, Films, Meters, std.Unsafe } {
+    let .Some(question) = Meters.init_question(Desk.alloc(Meters.question_class()), Meters.known_sounds().read(), 0) else { return .None }
+    Meters.set_window(question, moment(HALF * 2))
+    Meters.set_overlap(question, 0.5)
+    let format = Meters.init_format(Desk.alloc(Meters.format_class()), RATE.to_f64(), 1)
+    let listener = Meters.init_listener(Desk.alloc(Meters.listener_class()), format)
+    let room = length / HALF.to_u64() + 4
+    let notes = Notes { place: Meters.memory(room, 4), room }
+    let observer = Films.new_teller(observer_class(), 64)
+    Meters.notes_of(observer).write(notes)
+    let l = Listener { listener, question, observer, format, notes }
+    if Meters.add(listener, question, observer, 0) { return .Some(l) }
+    l.close()
+    .None
+}
+
+/// Listens to the left channel of what is at this place of the memory.
+pub fn Listener.hear(l: Listener, place: u64, pairs: u64, at: u64) needs { Desk, Meters, std.Unsafe } {
+    let .Some(piece) = Meters.init_piece(Desk.alloc(Meters.piece_class()), l.format, pairs.to_u32()) else { return }
+    defer Desk.release(piece)
+    Meters.set_frames(piece, pairs.to_u32())
+    Meters.pick(place, Meters.channels_of(piece).read(), 1, pairs, 2, 1)
+    Meters.listen(l.listener, piece, at.to_i64())
+}
+
+/// How sure macOS is of speech in each window.
+pub fn Listener.end(l: Listener) -> Vec<f32> needs { Meters, std.Unsafe } {
+    Meters.end(l.listener)
+    let notes = std.ffi.Ptr.from_raw<f32>(l.notes.place)
+    [notes.read_at(i) for i in 0..l.notes.room]
+}
+
+pub fn Listener.close(l: Listener) needs { Desk, Meters } {
+    Meters.clear(l.listener)
+    for o in [l.listener, l.question, l.observer, l.format] { Desk.release(o) }
+    Meters.forget(l.notes.place)
+}

@@ -256,7 +256,7 @@ pub extern service Desk {
 pub const OWN_EVENT: u64 = 15
 priv const OWN_SUBTYPE: i16 = 77
 
-pub bundle Everything = { Capturing, Desk, Films, Mixer }
+pub bundle Everything = { Capturing, Desk, Films, Mixer, Meters }
 
 @derive(Copy, Eq, Show)
 pub enum Command {

@@ -1,0 +1,140 @@
+namespace shotato
+
+/// Tenths of a second as loud as this, in LUFS, with the peaks that speech has.
+priv fn tenths(n: u64, lufs: f64) -> Vec<Tenth> { Vec.filled<Tenth>(n, Tenth { power: (10.0f64).pow((lufs + 0.691) / 10.0).to_f32(), peak: std.num.min(volume_of(lufs + 12.0), 1.0).to_f32() }) }
+
+/// Somebody speaks in these tenths, and for the rest there is the noise of a room.
+priv fn voice_of(n: u64, when: Vec<(u64, u64)>, lufs: f64, room: f64) -> (Vec<Tenth>, Vec<bool>) {
+    let out = tenths(n, room)
+    let speaks = Vec.filled<bool>(n, false)
+    let loud = tenths(1, lufs)[0]
+    for (from, to) in when { for i in from..to { out[i] = loud; speaks[i] = true } }
+    (move out, move speaks)
+}
+
+priv fn decibels(volume: f64) -> f64 { volume.log10() * 20.0 }
+
+/// The volume at a tenth.
+priv fn volume_at(first: f64, ramps: Vec<Ramp>, at: f64) -> f64 {
+    let now = first
+    for r in ramps {
+        if at >= r.to { now = r.end } else if at > r.from { return r.start + (r.end - r.start) * (at - r.from) / (r.to - r.from) }
+    }
+    now
+}
+
+test "a low voice ends above the Mac" {
+    for low in [-22.0f64, -28.0, -36.0] {
+        let (voice, speaks) = voice_of(600, [(100, 200), (400, 500)], low, -75.0)
+        let b = Balance.of(voice, tenths(600, -16.0), speaks)
+        let gap = low + decibels(b.voice) - (-16.0 + decibels(volume_at(b.mac, b.mac_ramps, 150.0)))
+        assert (gap - 8.0).abs() < 0.1
+        // It's brought up as far as it can be before the Mac is touched, and never above that.
+        assert (low + decibels(b.voice) - std.num.min(low + 18.0, -16.0)).abs() < 0.1
+    }
+}
+
+test "the Mac goes down only while somebody speaks, and little by little" {
+    let (voice, speaks) = voice_of(600, [(100, 200), (230, 260), (400, 500)], -28.0, -75.0)
+    let b = Balance.of(voice, tenths(600, -16.0), speaks)
+    assert b.mac == 1.0 && b.mac_ramps.len() == 4
+    for at in [0.0f64, 90.0, 320.0, 390.0, 560.0] { assert volume_at(b.mac, b.mac_ramps, at) == 1.0 }
+    // Between two near phrases it stays where it is.
+    let low = volume_at(b.mac, b.mac_ramps, 100.0)
+    for at in [150.0f64, 199.0, 215.0, 259.0, 400.0, 499.0] { assert volume_at(b.mac, b.mac_ramps, at) == low }
+    let last = 1.0f64
+    for at in 0..6000 {
+        let now = volume_at(b.mac, b.mac_ramps, at.to_f64() / 10.0)
+        assert (now - last).abs() < 0.02
+        last = now
+    }
+    // No change begins before the last one is over.
+    for i in 1..b.mac_ramps.len() { assert b.mac_ramps[i].from >= b.mac_ramps[i - 1].to }
+}
+
+test "who speaks from the start finds the Mac low" {
+    let (voice, speaks) = voice_of(300, [(0, 100)], -28.0, -75.0)
+    let b = Balance.of(voice, tenths(300, -16.0), speaks)
+    assert b.mac < 0.5 && b.mac_ramps.len() == 1 && volume_at(b.mac, b.mac_ramps, 200.0) == 1.0
+}
+
+test "a voice that was fine isn't touched, and neither is the Mac" {
+    for (own, other) in [(-18.0f64, -28.0f64), (-16.0, -24.5), (-20.0, -70.0), (-12.0, -30.0)] {
+        let (voice, speaks) = voice_of(600, [(100, 400)], own, -70.0)
+        assert Balance.of(voice, tenths(600, other), speaks) == Balance.even()
+    }
+    // As loud as the Mac, it stays as it is, and the Mac makes room.
+    let (voice, speaks) = voice_of(600, [(100, 400)], -16.0, -70.0)
+    let b = Balance.of(voice, tenths(600, -16.0), speaks)
+    assert b.voice == 1.0 && (decibels(volume_at(b.mac, b.mac_ramps, 200.0)) + 8.0).abs() < 0.1
+}
+
+test "without speech all stays as it is" {
+    let (room, nobody) = voice_of(600, [], -28.0, -40.0)
+    assert Balance.of(room, tenths(600, -16.0), nobody) == Balance.even()
+    // A word that macOS believes to hear isn't enough.
+    let (short, hardly) = voice_of(600, [(100, 105)], -28.0, -40.0)
+    assert Balance.of(short, tenths(600, -16.0), hardly) == Balance.even()
+    let (silence, speaks) = voice_of(600, [(100, 400)], -90.0, -90.0)
+    assert Balance.of(silence, tenths(600, -16.0), speaks) == Balance.even()
+}
+
+test "the noise of a room isn't brought up, and the Mac goes down instead" {
+    // The Mac plays something now and then, so nothing covers the noise.
+    let mac = tenths(600, -80.0)
+    for i in 0..60 { mac[i * 10] = tenths(1, -16.0)[0] }
+    let (voice, speaks) = voice_of(600, [(100, 400)], -34.0, -45.0)
+    let b = Balance.of(voice, mac, speaks)
+    assert -45.0 + decibels(b.voice) <= -39.9 && b.voice > 1.0
+    assert (decibels(volume_at(b.mac, b.mac_ramps, 200.0)) + 18.0).abs() < 0.1
+    // Under a song it may be louder, as nobody hears it.
+    let covered = Balance.of(voice, tenths(600, -16.0), speaks)
+    assert covered.voice > b.voice && -45.0 + decibels(covered.voice) <= -30.9
+}
+
+test "a thump on the desk neither counts as voice nor is cut off" {
+    let (voice, speaks) = voice_of(600, [(100, 400)], -34.0, -75.0)
+    let calm = Balance.of(voice, tenths(600, -16.0), speaks)
+    for i in [120u64, 200, 201, 300, 500] { voice[i] = Tenth { power: 0.05, peak: 0.9 } }
+    let b = Balance.of(voice, tenths(600, -16.0), speaks)
+    assert (decibels(b.voice) - decibels(calm.voice)).abs() < 1.0
+    for i in [120u64, 200, 201, 300, 500] { for part in [0.0f64, 0.5, 1.0] { assert volume_at(b.voice, b.voice_ramps, i.to_f64() + part) * 0.9 <= 0.841 } }
+    assert volume_at(b.voice, b.voice_ramps, 250.0) == b.voice
+    for i in 1..b.voice_ramps.len() { assert b.voice_ramps[i].from >= b.voice_ramps[i - 1].to }
+}
+
+test "speech is where macOS is sure of it" {
+    let s = speaking([0.1, 0.9, 0.2, 0.0, 0.6], 27)
+    for i in 0..27 { assert s[i] == ((i >= 5 && i < 15) || i >= 20) }
+    assert speaking([], 3) == [false, false, false]
+}
+
+test "a thump at the very start finds the voice low" {
+    let (voice, speaks) = voice_of(600, [(100, 400)], -34.0, -75.0)
+    voice[1] = Tenth { power: 0.05, peak: 0.9 }
+    let b = Balance.of(voice, tenths(600, -16.0), speaks)
+    assert b.voice * 0.9 <= 0.841 && volume_at(b.voice, b.voice_ramps, 200.0) > 5.0
+}
+
+/// As loud as somebody who speaks, up and down with each syllable. Two with other numbers have nothing to do with each other.
+priv fn talk(n: u64, lufs: f64, seed: u64) -> Vec<Tenth> {
+    let x = seed
+    let out: Vec<Tenth> = []
+    for _ in 0..n {
+        x = (x * 7919 + 104729) % 1000003
+        out.push(tenths(1, lufs - (x % 25).to_f64())[0])
+    }
+    out
+}
+
+test "what the microphone hears of a video isn't the voice of the user" {
+    let mac = talk(600, -14.0, 5)
+    for late in [0u64, 1, 3] {
+        // The same, lower and later, with the noise of a room.
+        let echo = tenths(600, -60.0)
+        for i in late..600 { echo[i] = Tenth { power: mac[i - late].power / 60.0 + echo[i].power, peak: 0.02 } }
+        assert Balance.of(echo, mac, Vec.filled<bool>(600, true)) == Balance.even()
+    }
+    let own = Balance.of(talk(600, -30.0, 77), mac, Vec.filled<bool>(600, true))
+    assert own.voice > 2.0
+}

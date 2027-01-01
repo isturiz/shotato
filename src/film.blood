@@ -152,7 +152,7 @@ priv const STILL: i64 = 1_000_000_000
 /// A frame that was written again is this much older than now, as a new one may still be on its way.
 priv const BEHIND: i64 = 100_000_000
 
-priv fn nanoseconds(m: Moment) -> i64 needs { Films } { Films.in_scale(m, 1_000_000_000, 1).value }
+pub fn nanoseconds(m: Moment) -> i64 needs { Films } { Films.in_scale(m, 1_000_000_000, 1).value }
 
 priv fn moment(ns: i64) -> Moment { Moment { value: ns, scale: 1_000_000_000, flags: 1, epoch: 0 } }
 

@@ -1,12 +1,12 @@
 Package {
     name: "shotato"
-    version: "0.1.5"
+    version: "0.1.6"
     src: "src"
     toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
     deps: [Dep { name: "objc", source: .Blood, allow_ffi: true }]
     ffi: Ffi {
         symbols: ["*"]
-        macos: Link { frameworks: ["AppKit", "CoreGraphics", "ImageIO", "ScreenCaptureKit", "QuartzCore", "Carbon", "ServiceManagement", "Vision", "AudioToolbox", "AVFoundation", "CoreMedia", "Accelerate"] }
+        macos: Link { frameworks: ["AppKit", "CoreGraphics", "ImageIO", "ScreenCaptureKit", "QuartzCore", "Carbon", "ServiceManagement", "Vision", "AudioToolbox", "AVFoundation", "CoreMedia", "Accelerate", "SoundAnalysis"] }
     }
 }

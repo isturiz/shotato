@@ -123,10 +123,13 @@ Shotato never uses the network, and macOS reads text and encodes recordings on y
 What is being tried is in Labs, in the settings. It's off until you turn it on, and may change or go away.
 
 - **Put the sound of the Mac and the microphone in one track**, for browsers and apps that play only one of
-  them. They are joined when the recording ends, both as loud as they were, or a little less if together they
-  would be cut off at the top. The picture is copied as it is. An hour takes about a minute, and the panel
-  shows how far it is. The recording with two tracks goes to the Trash only when the new file is whole. If
-  that fails, or you quit Shotato before, it stays as it was.
+  them. They are joined when the recording ends. The picture is copied as it is. An hour takes about a minute,
+  and the panel shows how far it is. The recording with two tracks goes to the Trash only when the new file is
+  whole. If that fails, or you quit Shotato before, it stays as it was.
+
+  A voice that is lower than the Mac is brought up, and when that isn't enough the Mac goes down while
+  somebody speaks. A voice that was fine isn't touched, and without a voice both stay as loud as they were. It
+  can't take away the noise of a room: who is as low as that noise won't be understood.
 
 ## Build
 

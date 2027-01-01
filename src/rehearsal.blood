@@ -93,7 +93,7 @@ fn key(mut o: shotato.Overlay, text: str, code: u16 = 0, flags: u64 = 0) -> Opti
     a
 }
 
-fn in_a_folder(films: bool) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+fn in_a_folder(films: bool) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } {
     try {
         let folder = std.r#test.TempDir.with_prefix("shotato")?
         defer folder.close_quiet()
@@ -109,9 +109,9 @@ fn expect(ok: bool, what: str) -> u64 needs { std.sys.Stdio } {
     if ok { 0 } else { 1 }
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let args = std.os.args()
-    let wrong = provide { std.Unsafe } { provide { shotato.Mac, shotato.Screens, shotato.Desk, shotato.Films, shotato.Mixer, Stage, Band, objc.BlockSys, objc.DarwinBlockRuntime } {
+    let wrong = provide { std.Unsafe } { provide { shotato.Mac, shotato.Screens, shotato.Desk, shotato.Films, shotato.Mixer, shotato.Meters, Stage, Band, objc.BlockSys, objc.DarwinBlockRuntime } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()

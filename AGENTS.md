@@ -13,6 +13,8 @@ through `extern service`s.
   do: it needs the permission to see the screen. Never record the screen of the user to test: `roll` in the
   rehearsal is the only way to record there, and refuses anything but the window of the test.
 - Frames and sounds for tests are invented in `band.blood`, and need neither a screen nor a microphone.
+- How loud the voice and the Mac are in a mix is decided in `balance.blood`, from figures. What was tried to
+  choose them: voices 0 to 20 dB lower than music, speech and alerts, in quiet and noisy rooms.
 - What is being tried is in Labs, in the settings, and is off at first. Its settings have the names that
   they'll keep, without «labs», so that a feature that stays only moves to another place.
 - `blood run shotato.probe.main -- FILE.png` draws a made-up capture, to see changes in how it looks.

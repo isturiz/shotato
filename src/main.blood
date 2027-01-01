@@ -35,7 +35,7 @@ priv struct State {
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films, Mixer, objc.BlockSys, objc.DarwinBlockRuntime } {
+    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films, Mixer, Meters, objc.BlockSys, objc.DarwinBlockRuntime } {
         let pool = Mac.pool_push()
         // An app without a Dock icon.
         let _ = Desk.set_policy(app(), 1)

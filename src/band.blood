@@ -25,6 +25,7 @@ extern service Band {
     fn new_block(a: u64, memory: u64, n: u64, b: u64, c: u64, from: u64, long: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
     fn fill(@ptr from: [f32], block: u64, at: u64, n: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
     fn sound(a: u64, block: u64, about: u64, count: i64, move at: When, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+    fn moved(how: u64, sample: shotato.Obj, count: i64, when: Times, mut out: u64) -> i32 = "CMSampleBufferCreateCopyWithNewTiming"
     @objc("stream:didOutputSampleBuffer:ofType:") fn give(teller: shotato.Obj, stream: shotato.Obj, sample: u64, kind: i64)
     fn drop(o: u64) = "CFRelease"
     fn host_now(clock: u32) -> u64 = "clock_gettime_nsec_np"
@@ -148,7 +149,7 @@ fn loudness(path: str) -> Vec<f32> needs { Rehearsing, std.Unsafe } {
     let now: f32 = 0.0
     let left = 384u64
     let movie = shotato.Films.movie(shotato.Films.movie_class(), shotato.Desk.file_url(shotato.Desk.url_class(), shotato.ns(path)), .None)
-    let .Some((reader, joiner, _)) = shotato.read_movie(movie, 1.0, false) else { return out }
+    let .Some((reader, joiner, _)) = shotato.read_movie(movie, shotato.Balance.even(), 1.0, false) else { return out }
     while shotato.Mixer.next(joiner) is .Some(sample) {
         defer shotato.Mac.release_cf(sample)
         let .Some(data) = shotato.Mixer.data_of(sample) else { continue }
@@ -190,10 +191,22 @@ fn behind(a: Vec<f32>, b: Vec<f32>) -> i64 {
     best
 }
 
-/// Joins the sounds of a movie as the main loop does, and gives how it ended, with the longest turn and the whole time in milliseconds.
-fn join(path: str) -> (shotato.MixStep, u64, u64) needs { Rehearsing, std.Unsafe } {
+/// How a mix went.
+@derive(Copy)
+struct Joined {
+    step: shotato.MixStep
+    /// The longest turn and the whole time, in milliseconds.
+    longest: u64 = 0
+    whole: u64 = 0
+    /// The volume of the voice, and the lowest one of the Mac.
+    voice: f64 = 1.0
+    mac: f64 = 1.0
+}
+
+/// Joins the sounds of a movie as the main loop does.
+fn join(path: str) -> Joined needs { Rehearsing, std.Unsafe } {
     let start = std.perf.now_ns()
-    let .Some(m) = shotato.Mix.open(path, false) else { return (.Failed, 0, 0) }
+    let .Some(m) = shotato.Mix.open(path, false) else { return Joined { step: .Failed } }
     let longest = 0u64
     let step = shotato.MixStep.Going
     while step == .Going || step == .Waiting {
@@ -204,12 +217,48 @@ fn join(path: str) -> (shotato.MixStep, u64, u64) needs { Rehearsing, std.Unsafe
         if step == .Waiting { let _ = Band.sleep(4000) }
         shotato.Mac.pool_pop(pool)
     }
+    let mac = m.balance.mac
+    for r in m.balance.mac_ramps { mac = std.num.min(mac, std.num.min(r.start, r.end)) }
     m.end()
-    (step, longest / 1_000_000, (std.perf.now_ns() - start) / 1_000_000)
+    Joined { step, longest: longest / 1_000_000, whole: (std.perf.now_ns() - start) / 1_000_000, voice: m.balance.voice, mac }
+}
+
+/// A voice of macOS that speaks to a file, without being heard. `None` when there is none.
+fn speak(folder: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/voice.wav"
+    let cmd = std.sys.command("/usr/bin/say")
+    for a in ["-o", path.clone(), "--file-format=WAVE", "--data-format=LEF32@48000", "First open the settings and choose the folder for your recordings. Then press the shortcut, and wait until the count ends."] { std.sys.arg(mut cmd, a) }
+    let _ = std.sys.Process.run_status(cmd)?
+    if std.sys.Fs.exists(path)? { .Some(move path) } else { .None }
+}
+
+/// A recording in which somebody speaks far lower than the Mac, which plays its tones all the time.
+fn perform_low_voice(cls: shotato.Obj, voice: str, path: str) -> bool needs { Rehearsing, std.Unsafe } {
+    let sound = shotato.Films.movie(shotato.Films.movie_class(), shotato.Desk.file_url(shotato.Desk.url_class(), shotato.ns(voice)), .None)
+    let .Some((reader, joiner, _)) = shotato.read_movie(sound, shotato.Balance.even(), 0.08, false) else { return false }
+    defer for o in [joiner, reader] { shotato.Desk.release(o) }
+    let .Some(f) = shotato.Film.load(cls, (320, 200), path, shotato.Recipe { sound: true, voice: true, ..shotato.FIRST_RECIPE }) else { return false }
+    // It's over already, so it doesn't have to last as long as in life.
+    let start = Band.host_now(8).to_i64() - 30_000_000_000
+    let tick = 0i64
+    while shotato.Mixer.next(joiner) is .Some(sample) {
+        defer shotato.Mac.release_cf(sample)
+        let at = start + shotato.nanoseconds(shotato.Mixer.shown_at(sample))
+        while start + tick * TICK <= at {
+            give_frame(f, start + tick * TICK, 40)
+            give_sound(f, start, tick * TICK, 1, 2, 0.5, 440.0)
+            tick += 1
+            let _ = Band.sleep(1500)
+        }
+        let copy: u64 = 0
+        let when = Times { length: 1, length_scale: 48000, length_flags: 1, length_epoch: 0, shown: at, shown_scale: 1_000_000_000, shown_flags: 1, shown_epoch: 0, decoded: 0, decoded_scale: 0, decoded_flags: 0, decoded_epoch: 0 }
+        if Band.moved(0, sample, 1, when, mut copy) == 0 { give(f, copy, 2) }
+    }
+    f.stop()
 }
 
 /// Records the band, and puts its two sounds in one track.
-fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let cls = shotato.make_teller_class()
     let path = "$folder/band.mp4"
     let cut = "$folder/cut.mp4"
@@ -221,9 +270,10 @@ fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std
     wrong += expect(step <= 15, "after four pauses, the sounds are at most $step ms from where they belong")
     let size = shotato.file_size(path)
 
-    let (done, longest, whole) = join(path)
-    std.sys.Stdio.eprintln("      joined in $whole ms, at most $longest ms in a turn")
-    wrong += expect(done == .Done && !shotato.has_two_sounds(path), "the sounds are put in one track")
+    let joined = join(path)
+    std.sys.Stdio.eprintln("      joined in ${joined.whole} ms, at most ${joined.longest} ms in a turn")
+    wrong += expect(joined.voice == 1.0 && joined.mac == 1.0, "tones aren't taken for a voice, and stay as loud as they were")
+    wrong += expect(joined.step == .Done && !shotato.has_two_sounds(path), "the sounds are put in one track")
     let old = "$folder/band (two tracks).mp4"
     wrong += expect(shotato.file_size(old) == size && shotato.has_two_sounds(old), "the one with two tracks is still there, with another name")
     let after = loudness(path)
@@ -232,7 +282,7 @@ fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std
     let (loud, now) = (loudest_of(before), loudest_of(after))
     wrong += expect(loud > 1.5 && now > 0.8 && now < 1.0, "they would be cut off at the top ($loud), and aren't ($now)")
 
-    wrong += expect(shotato.has_two_sounds(cut) && join(cut).0 == .Done && !shotato.has_two_sounds(cut), "also those of a recording that was cut")
+    wrong += expect(shotato.has_two_sounds(cut) && join(cut).step == .Done && !shotato.has_two_sounds(cut), "also those of a recording that was cut")
 
     // Somebody moves the recording meanwhile.
     let first = "$folder/band-first.mp4"
@@ -250,7 +300,16 @@ fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std
     let .Some(left) = shotato.Mix.open("$folder/moved.mp4", false) else { return wrong + expect(false, "a mix starts") }
     let _ = left.work(std.perf.now_ns() + 1_000_000)
     left.end()
-    wrong + expect(shotato.file_size("$folder/moved.mp4") == size, "nor one whose mix is left in the middle")
+    wrong += expect(shotato.file_size("$folder/moved.mp4") == size, "nor one whose mix is left in the middle")
+
+    let .Some(voice) = speak(folder)? else {
+        std.sys.Stdio.eprintln("      no voice of macOS speaks here, so none is brought up")
+        return wrong
+    }
+    let low = "$folder/low.mp4"
+    wrong += expect(perform_low_voice(cls, voice, low) && shotato.has_two_sounds(low), "somebody speaks lower than the Mac")
+    let heard = join(low)
+    wrong + expect(heard.step == .Done && heard.voice > 2.0 && heard.mac < 0.7, "the voice is brought up (x${heard.voice}), and the Mac down while it's there (x${heard.mac})")
 }
 
 fn loudest_of(all: Vec<f32>) -> f32 {

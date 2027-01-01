@@ -1,0 +1,228 @@
+/// Decides how loud the microphone and the Mac are when they share a track, so that whoever speaks is understood. It hears nothing itself, and only gets figures.
+///
+/// A low voice is brought up, the same for the whole recording, as far as its room and its peaks allow. What still misses is taken from the Mac, and only while somebody speaks.
+namespace shotato
+
+/// A tenth of a second of a sound: its power, as the ear weighs it, and its highest peak.
+@derive(Copy, Eq, Show)
+pub struct Tenth { pub power: f32, pub peak: f32 }
+
+/// A volume that changes little by little. Times are in tenths of a second.
+@derive(Copy, Eq, Show)
+pub struct Ramp { pub from: f64, pub to: f64, pub start: f64, pub end: f64 }
+
+@derive(Eq, Show)
+pub struct Balance {
+    /// The volumes at the start, and how they change later.
+    pub voice: f64
+    pub voice_ramps: Vec<Ramp>
+    pub mac: f64
+    pub mac_ramps: Vec<Ramp>
+}
+
+/// Both as they are.
+pub fn Balance.even() -> Balance { Balance { voice: 1.0, voice_ramps: [], mac: 1.0, mac_ramps: [] } }
+
+// All of these are in LUFS, which is how loud a sound is heard, or in the decibels between two of them.
+
+/// How much louder than the Mac a voice has to be.
+priv const ABOVE: f64 = 8.0
+/// A voice is brought up at least to the first, when it can be, and never above the second.
+priv const VOICE_LOW: f64 = -23.0
+priv const VOICE_HIGH: f64 = -16.0
+priv const MOST_RAISED: f64 = 18.0
+priv const MOST_LOWERED: f64 = 18.0
+/// As loud as the noise of the room may become, unless the Mac covers it.
+priv const ROOM_NOISE: f64 = -40.0
+priv const COVERED: f64 = 15.0
+/// Less than this isn't worth a change.
+priv const SLIGHT: f64 = 1.5
+/// Below this there is nothing to hear.
+priv const SILENT: f64 = -60.0
+
+/// A thump on the desk counts at most this much more than the rest of a voice.
+priv const SUDDEN: f64 = 8.0
+
+/// As high as a peak of a voice that is brought up may be.
+priv const TOP: f64 = 0.84
+
+// And these are tenths of a second.
+
+/// With less speech than this there is no voice to care for.
+priv const SPOKEN: u64 = 10
+/// The Mac stays low between two phrases that are nearer than this, instead of going up and down.
+priv const BREATH: u64 = 50
+priv const GOES_DOWN: f64 = 5.0
+priv const STAYS_DOWN: f64 = 4.0
+priv const COMES_BACK: f64 = 20.0
+
+pub fn loudness_of(power: f64) -> f64 { if power > 0.0 { power.log10() * 10.0 - 0.691 } else { -120.0 } }
+
+pub fn volume_of(decibels: f64) -> f64 { (10.0f64).pow(decibels / 20.0) }
+
+/// The tenths with speech, from how sure macOS is of it in windows of a second that begin each half second.
+pub fn speaking(sure: Vec<f32>, tenths: u64) -> Vec<bool> {
+    let out = Vec.filled<bool>(tenths, false)
+    for i in 0..sure.len() { if sure[i] >= 0.5 { for k in i * 5..std.num.min(i * 5 + 10, tenths) { out[k] = true } } }
+    out
+}
+
+/// How loud these tenths are together, without the quiet ones between the rest, as it's measured for radio. `None` when all are silent.
+priv fn loudness_where(all: Vec<Tenth>, from: u64, to: u64, wanted: (u64) -> bool) -> Option<f64> {
+    let gate = SILENT
+    let result: Option<f64> = .None
+    // The second time without what is far below the first result.
+    for _ in 0..2 {
+        let sum = 0.0f64
+        let n = 0.0f64
+        for i in from..std.num.min(to, all.len()) { if wanted(i) && loudness_of(all[i].power.to_f64()) > gate {
+            sum += all[i].power.to_f64()
+            n += 1.0
+        } }
+        if n == 0.0 { return result }
+        result = .Some(loudness_of(sum / n))
+        gate = loudness_of(sum / n) - 10.0
+    }
+    result
+}
+
+/// How loud a voice is in the tenths that have speech. What is much louder than the rest isn't the voice.
+priv fn voice_level(voice: Vec<Tenth>, from: u64, to: u64, speaks: Vec<bool>) -> Option<f64> {
+    let .Some(all) = loudness_where(voice, from, to) { i => speaks[i] } else { return .None }
+    let loud: Vec<f64> = []
+    for i in from..to { if speaks[i] { let one = loudness_of(voice[i].power.to_f64()); if one > all - 20.0 { loud.push(one) } } }
+    let most = (part_below(loud, 0.5) ?? all) + SUDDEN
+    let limit = (10.0f64).pow((most + 0.691) / 10.0).to_f32()
+    let calm = [Tenth { power: std.num.min(voice[i].power, limit), peak: 0.0 } for i in from..to]
+    loudness_where(calm, 0, calm.len()) { i => speaks[from + i] }
+}
+
+/// The value that this part of them doesn't reach. 0.5 is the middle one.
+priv fn part_below(values: Vec<f64>, part: f64) -> Option<f64> {
+    if values.is_empty() { return .None }
+    let sorted = values.clone()
+    // Numbers with a fraction have no order of their own. A millionth is fine enough here.
+    sorted.sort_by_key() { v => (v * 1.0e6).to_i64() }
+    .Some(sorted[std.num.min((sorted.len().to_f64() * part).to_u64(), sorted.len() - 1)])
+}
+
+/// From the first tenth to the one after the last of each time that somebody speaks, with short silences in between.
+priv fn phrases(speaks: Vec<bool>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for i in 0..speaks.len() {
+        if !speaks[i] { continue }
+        let last = out.len()
+        if last > 0 && i < out[last - 1].1 + BREATH { out[last - 1] = (out[last - 1].0, i + 1) } else { out.push((i, i + 1)) }
+    }
+    out
+}
+
+/// How much a voice is brought up, in decibels.
+priv fn raise_for(voice: Vec<Tenth>, mac: Vec<Tenth>, speaks: Vec<bool>, level: f64) -> f64 {
+    let n = voice.len()
+    let other = loudness_where(mac, 0, n) { i => speaks[i] } ?? SILENT
+    let wanted = std.num.clamp(other + ABOVE, VOICE_LOW, VOICE_HIGH) - level
+    if wanted < SLIGHT { return 0.0 }
+    let room = part_below([loudness_of(voice[i].power.to_f64()) for i in 0..n if !speaks[i]], 0.5) ?? part_below([loudness_of(v.power.to_f64()) for v in voice], 0.05) ?? SILENT
+    // What the Mac always plays, also in its quieter moments, covers some of the room.
+    let bed = part_below([loudness_of(m.power.to_f64()) for m in mac], 0.25) ?? SILENT
+    let peak = part_below([voice[i].peak.to_f64() for i in 0..n if speaks[i]], 0.95) ?? 1.0
+    let most = std.num.min(std.num.max(ROOM_NOISE, bed - COVERED) - room, loudness_of(TOP * TOP) - loudness_of(peak * peak))
+    let raise = std.num.min(std.num.min(wanted, most), MOST_RAISED)
+    if raise < SLIGHT { 0.0 } else { raise }
+}
+
+/// How long the volume takes to go down before a thump, and to come back. macOS doesn't follow a volume that changes much faster.
+priv const DUCKS: u64 = 3
+
+/// The volume at the start of a voice that is brought up, and its changes: it goes down for a moment where something would be cut off.
+priv fn voice_ramps(voice: Vec<Tenth>, volume: f64) -> (f64, Vec<Ramp>) {
+    let out: Vec<Ramp> = []
+    let first = volume
+    let i = 0u64
+    while i < voice.len() {
+        if voice[i].peak.to_f64() * volume <= TOP { i += 1; continue }
+        let from = i
+        let end = i + 1
+        let peak = voice[i].peak.to_f64()
+        // Together with others that come at once.
+        for k in i + 1..voice.len() {
+            if k > end + DUCKS * 2 { break }
+            if voice[k].peak.to_f64() * volume > TOP { end = k + 1; peak = std.num.max(peak, voice[k].peak.to_f64()) }
+        }
+        let low = TOP / peak
+        if from < DUCKS { first = low } else { out.push(Ramp { from: (from - DUCKS).to_f64(), to: from.to_f64(), start: volume, end: low }) }
+        out.push(Ramp { from: end.to_f64(), to: (end + DUCKS).to_f64(), start: low, end: volume })
+        i = end + DUCKS * 2
+    }
+    (first, out)
+}
+
+/// How alike two sounds go up and down, from 0 to 1, in the tenths of a phrase. The second one is ahead by this many halves of a tenth.
+priv fn likeness(voice: Vec<Tenth>, mac: Vec<Tenth>, speaks: Vec<bool>, from: u64, to: u64, ahead: u64) -> f64 {
+    let a: Vec<f64> = []
+    let b: Vec<f64> = []
+    // An odd half is between two tenths.
+    let (k, j) = (ahead / 2, (ahead + 1) / 2)
+    for i in std.num.max(from, j)..to { if speaks[i] {
+        a.push(std.num.max(loudness_of(voice[i].power.to_f64()), SILENT))
+        b.push(std.num.max(loudness_of((mac[i - k].power + mac[i - j].power).to_f64() / 2.0), SILENT))
+    } }
+    if a.len() < SPOKEN { return 0.0 }
+    let n = a.len().to_f64()
+    let (sa, sb) = (0.0f64, 0.0f64)
+    for i in 0..a.len() { sa += a[i]; sb += b[i] }
+    let (aa, bb, ab) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..a.len() {
+        let (x, y) = (a[i] - sa / n, b[i] - sb / n)
+        aa += x * x
+        bb += y * y
+        ab += x * y
+    }
+    if aa < n || bb < n { 0.0 } else { std.num.max(ab / (aa * bb).sqrt(), 0.0) }
+}
+
+/// From here on, what the microphone hears is the Mac. Two that have nothing to do with each other stay below 0.3, and the same one through the speakers is above 0.8.
+priv const ECHO: f64 = 0.7
+/// The speakers and the air take less than this, in halves of a tenth.
+priv const LATEST: u64 = 8
+
+/// Without headphones, the microphone also hears who speaks in a video. That isn't the voice of the user, so these phrases don't count.
+pub fn without_echo(voice: Vec<Tenth>, mac: Vec<Tenth>, speaks: Vec<bool>) -> Vec<bool> {
+    let out = speaks.clone()
+    for (from, to) in phrases(speaks) {
+        let most = 0.0f64
+        for ahead in 0..LATEST { most = std.num.max(most, likeness(voice, mac, speaks, from, to, ahead)) }
+        if most >= ECHO { for i in from..to { out[i] = false } }
+    }
+    out
+}
+
+/// Decides from what was measured of both, tenth by tenth, and from when somebody speaks.
+pub fn Balance.of(voice: Vec<Tenth>, mac: Vec<Tenth>, heard: Vec<bool>) -> Balance {
+    if heard.len() != voice.len() || mac.len() != voice.len() { return Balance.even() }
+    let speaks = without_echo(voice, mac, heard)
+    let spoken = 0u64
+    for s in speaks { if s { spoken += 1 } }
+    if spoken < SPOKEN { return Balance.even() }
+    let .Some(level) = voice_level(voice, 0, voice.len(), speaks) else { return Balance.even() }
+    let raise = raise_for(voice, mac, speaks, level)
+    let b = Balance.even()
+    if raise > 0.0 {
+        let (first, ramps) = voice_ramps(voice, volume_of(raise))
+        b.voice = first
+        b.voice_ramps = move ramps
+    }
+    for (from, to) in phrases(speaks) {
+        let .Some(other) = loudness_where(mac, from, to) { i => speaks[i] } else { continue }
+        let own = voice_level(voice, from, to, speaks) ?? level
+        let less = std.num.min(other + ABOVE - own - raise, MOST_LOWERED)
+        if less < SLIGHT { continue }
+        let low = volume_of(-less)
+        let down = from.to_f64()
+        if down < GOES_DOWN { b.mac = low } else { b.mac_ramps.push(Ramp { from: down - GOES_DOWN, to: down, start: 1.0, end: low }) }
+        let up = to.to_f64() + STAYS_DOWN
+        b.mac_ramps.push(Ramp { from: up, to: up + COMES_BACK, start: low, end: 1.0 })
+    }
+    b
+}

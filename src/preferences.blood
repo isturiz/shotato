@@ -133,7 +133,7 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
     heading(window, "Labs", LEFT_EDGE, 412.0)
     let _ = note(window, if spanish { "Experimentos. Están desactivados hasta que los actives, y pueden cambiar o desaparecer." } else { "Experiments. They are off until you turn them on, and may change or go away." }, Rect { x: LEFT_EDGE, y: 433.0, w: both, h: 16.0 })
     let joins = checkbox(window, h, if spanish { "Juntar en una pista el sonido del Mac y el micrófono" } else { "Put the sound of the Mac and the microphone in one track" }, .JoinSounds, Rect { w: both, ..row(460.0) })
-    let _ = note(window, if spanish { "Para navegadores y apps que solo reproducen una. Se juntan al terminar la grabación, y la que tiene dos pistas va a la papelera." } else { "For browsers and apps that play only one of them. They are joined when the recording ends, and the one with two tracks goes to the Trash." }, Rect { x: LEFT_EDGE + 20.0, y: 482.0, w: both - 20.0, h: 16.0 })
+    let _ = note(window, if spanish { "Para navegadores y apps que solo reproducen una. La voz queda por encima del Mac, y la grabación con dos pistas va a la papelera." } else { "For browsers and apps that play only one of them. The voice ends up above the Mac, and the recording with two tracks goes to the Trash." }, Rect { x: LEFT_EDGE + 20.0, y: 482.0, w: both - 20.0, h: 16.0 })
 
     let p = Preferences { window, login, history, hand, sounds, folder, recipe, joins, keys, spanish }
     p.refresh(s, [])

@@ -1,4 +1,4 @@
-/// Puts the sound of the Mac and the microphone of a recording in one track. The picture is copied as it is.
+/// Puts the sound of the Mac and the microphone of a recording in one track, with the voice above the rest. The picture is copied as it is.
 ///
 /// It works in short turns of the main loop. The new file takes the place of the recording only when it's whole, and the recording stays beside it, for the main loop to put it in the Trash.
 namespace shotato
@@ -32,6 +32,7 @@ pub extern service Mixer {
     @objc_class("AVMutableAudioMixInputParameters") fn volume_class() -> Obj
     @objc("audioMixInputParametersWithTrack:") fn volume_of(cls: Obj, track: Obj) -> Obj
     @objc("setVolume:atTime:") fn set_volume(v: Obj, volume: f32, move at: Moment)
+    @objc("setVolumeRampFromStartVolume:toEndVolume:timeRange:") fn ramp(v: Obj, start: f32, end: f32, move when: Span)
     @objc("addOutput:") fn add_output(r: Obj, o: Obj)
     @objc("startReading") fn start_reading(r: Obj) -> bool
     @objc("copyNextSampleBuffer") fn next(o: Obj) -> Option<Obj>
@@ -78,7 +79,7 @@ pub enum MixStep {
 }
 
 @derive(Copy, Eq, Show)
-priv enum MixStage { Listening, Writing, Closing }
+priv enum MixStage { Measuring, Listening, Writing, Closing }
 
 pub struct Mix {
     pub path: str
@@ -88,10 +89,16 @@ pub struct Mix {
     priv new: str
     priv movie: Obj
     priv length: u64
-    priv stage: MixStage = .Listening
+    priv stage: MixStage = .Measuring
     priv reader: Obj
+    /// The microphone and the Mac, each for itself, while they are measured.
+    priv apart: Vec<Obj>
+    priv meters: Vec<Meter>
+    /// Who looks for speech in the microphone. Without it, both stay as loud as they are.
+    priv listener: Option<Listener>
+    pub balance: Balance
     /// The sounds as they are read, together.
-    priv joiner: Obj
+    priv joiner: Option<Obj> = .None
     /// The picture as it's read, and where both go.
     priv copier: Option<Obj> = .None
     priv writer: Option<Obj> = .None
@@ -117,22 +124,34 @@ priv fn movie_at(path: str) -> Obj needs { Mac, Desk, Films } { Films.movie(Film
 /// Whether a recording has both sounds.
 pub fn has_two_sounds(path: str) -> bool needs { Mac, Screens, Desk, Films, Mixer } { Screens.count(Mixer.tracks(movie_at(path), ns("soun"))) == 2 }
 
-/// Reads the sounds of a movie together, both with this volume, and its picture if it's wanted.
-pub fn read_movie(movie: Obj, volume: f64, with_picture: bool) -> Option<(Obj, Obj, Option<Obj>)> needs { Mac, Screens, Desk, Films, Mixer } {
-    let .Some(reader) = Mixer.init_reader(Desk.alloc(Mixer.reader_class()), movie, 0) else { return .None }
+/// How sounds are read: as pairs of numbers that may go above 1 without being cut off.
+priv fn plain_sound() -> Obj needs { Mac, Films } {
     let how = Mac.dictionary(Mac.dictionary_class())
-    // 'lpcm', as numbers that may go above 1 without being cut off.
+    // 'lpcm'
     setting(how, "AVFormatIDKey", 0x6c70636d)
     setting(how, "AVSampleRateKey", 48000)
     setting(how, "AVNumberOfChannelsKey", 2)
     setting(how, "AVLinearPCMBitDepthKey", 32)
     for (key, on) in [("AVLinearPCMIsFloatKey", true), ("AVLinearPCMIsBigEndianKey", false), ("AVLinearPCMIsNonInterleaved", false)] { Mac.put(how, Films.yes_or_no(Films.number_class(), on), ns(key)) }
+    how
+}
+
+/// A volume that goes from one to another, in tenths of a second.
+priv fn set_ramp(v: Obj, r: Ramp, volume: f64) needs { Mixer } {
+    let when = Span { from: (r.from * 1.0e8).to_i64(), from_scale: 1_000_000_000, from_flags: 1, from_epoch: 0, long: ((r.to - r.from) * 1.0e8).to_i64(), long_scale: 1_000_000_000, long_flags: 1, long_epoch: 0 }
+    Mixer.ramp(v, (r.start * volume).to_f32(), (r.end * volume).to_f32(), when)
+}
+
+/// Reads the sounds of a movie together, with their balance and all of it at this volume, and its picture if it's wanted. The microphone is the first of two.
+pub fn read_movie(movie: Obj, balance: Balance, volume: f64, with_picture: bool) -> Option<(Obj, Obj, Option<Obj>)> needs { Mac, Screens, Desk, Films, Mixer } {
+    let .Some(reader) = Mixer.init_reader(Desk.alloc(Mixer.reader_class()), movie, 0) else { return .None }
     let tracks = Mixer.tracks(movie, ns("soun"))
-    let joiner = Mixer.init_joiner(Desk.alloc(Mixer.joiner_class()), tracks, how)
+    let joiner = Mixer.init_joiner(Desk.alloc(Mixer.joiner_class()), tracks, plain_sound())
     let each = Screens.no_items(Mac.array_class())
     for i in 0..Screens.count(tracks) {
         let v = Mixer.volume_of(Mixer.volume_class(), Screens.at(tracks, i))
-        Mixer.set_volume(v, volume.to_f32(), moment(0))
+        Mixer.set_volume(v, ((if i == 0 { balance.voice } else { balance.mac }) * volume).to_f32(), moment(0))
+        for r in (if i == 0 { balance.voice_ramps } else { balance.mac_ramps }) { set_ramp(v, r, volume) }
         each = Mixer.also(each, v)
     }
     let all = Mixer.volumes(Mixer.volumes_class())
@@ -153,7 +172,7 @@ pub fn read_movie(movie: Obj, volume: f64, with_picture: bool) -> Option<(Obj, O
 }
 
 /// Starts to join the sounds of a recording. `None` when it can't be done.
-pub fn Mix.open(path: str, spanish: bool) -> Option<Mix> needs { Mac, Screens, Desk, Films, Mixer } {
+pub fn Mix.open(path: str, spanish: bool) -> Option<Mix> needs { Everything, std.Unsafe } {
     // Both files are there for a while.
     if free_space(std.path.parent(path) ?? "/") is .Some(free) && free < file_size(path) + RESERVE { return .None }
     let url = Desk.file_url(Desk.url_class(), ns(path))
@@ -162,18 +181,24 @@ pub fn Mix.open(path: str, spanish: bool) -> Option<Mix> needs { Mac, Screens, D
     let .Some(place) = Desk.path_of(folder) else { return .None }
     let movie = Desk.retain(movie_at(path))
     let length = Films.length(movie)
-    let .Some((reader, joiner, _)) = read_movie(movie, 1.0, false) else {
-        Desk.release(movie)
+    let .Some(reader) = Mixer.init_reader(Desk.alloc(Mixer.reader_class()), movie, 0) else { Desk.release(movie); return .None }
+    let tracks = Mixer.tracks(movie, ns("soun"))
+    let apart = [Mixer.init_copier(Desk.alloc(Mixer.copier_class()), Screens.at(tracks, i), .Some(plain_sound())) for i in 0..Screens.count(tracks)]
+    for a in apart { Mixer.add_output(reader, a) }
+    if apart.len() != 2 || !Mixer.start_reading(reader) {
+        for o in apart { Desk.release(o) }
+        for o in [reader, movie] { Desk.release(o) }
         return .None
     }
-    .Some(Mix { path: path.clone(), bytes: file_size(path), new: "${text_of(place)}/joined.mp4", movie, length: std.num.max(nanoseconds(length), 1).to_u64(), reader, joiner, moved: std.perf.now_ns(), awake: stay_awake("Joining the sounds of a recording"), spanish })
+    let long = std.num.max(nanoseconds(length), 1).to_u64()
+    .Some(Mix { path: path.clone(), bytes: file_size(path), new: "${text_of(place)}/joined.mp4", movie, length: long, reader, apart, meters: [Meter.open(), Meter.open()], listener: Listener.open(long), balance: Balance.even(), moved: std.perf.now_ns(), awake: stay_awake("Joining the sounds of a recording"), spanish })
 }
 
 /// Goes on until this moment, or until there is nothing to do now.
-pub fn Mix.work(mut m: Mix, until: u64) -> MixStep needs { Everything } {
+pub fn Mix.work(mut m: Mix, until: u64) -> MixStep needs { Everything, std.Unsafe } {
     let step = MixStep.Going
     while step == .Going && std.perf.now_ns() < until {
-        step = match m.stage { .Listening => m.listen(), .Writing => m.write(), .Closing => m.close() }
+        step = match m.stage { .Measuring => m.measure(), .Listening => m.listen(), .Writing => m.write(), .Closing => m.close() }
         if step == .Going { m.moved = std.perf.now_ns() }
     }
     if step == .Waiting && std.perf.now_ns() > m.moved + TOO_LONG { step = .Failed }
@@ -183,37 +208,81 @@ pub fn Mix.work(mut m: Mix, until: u64) -> MixStep needs { Everything } {
 /// How much is done, of 100.
 pub fn Mix.percent(m: Mix) -> u64 {
     let part = std.num.clamp(m.at.to_f64() / std.num.max(m.length.to_f64(), 1.0), 0.0, 1.0)
-    // To listen takes less than to write.
-    (match m.stage { .Listening => part * 25.0, .Writing => 25.0 + part * 70.0, .Closing => 95.0 }).to_u64()
+    (match m.stage { .Measuring => part * 35.0, .Listening => 35.0 + part * 15.0, .Writing => 50.0 + part * 45.0, .Closing => 95.0 }).to_u64()
 }
 
-/// Looks for the loudest moment of both sounds together.
-priv fn Mix.listen(mut m: Mix) -> MixStep needs { Mac, Screens, Desk, Films, Mixer } {
-    let .Some(sample) = Mixer.next(m.joiner) else { return if Films.status(m.reader) == READ { m.begin() } else { .Failed } }
-    defer Mac.release_cf(sample)
-    m.at = nanoseconds(Mixer.shown_at(sample))
-    let .Some(data) = Mixer.data_of(sample) else { return .Going }
+/// Measures what comes next of both sounds, and looks for speech in the microphone.
+priv fn Mix.measure(mut m: Mix) -> MixStep needs { Everything, std.Unsafe } {
+    let more = false
+    for i in 0u64..2 {
+        let .Some(sample) = Mixer.next(m.apart[i]) else { continue }
+        defer Mac.release_cf(sample)
+        more = true
+        let at = nanoseconds(Mixer.shown_at(sample))
+        if i == 0 { m.at = at }
+        let .Some(data) = Mixer.data_of(sample) else { continue }
+        // In pairs from the start of the movie.
+        let pair = (std.num.max(at, 0).to_f64() / 1.0e9 * RATE.to_f64()).round().to_u64()
+        m.meters[i].skip_to(pair)
+        let ok = each_piece(data) { place, bytes =>
+            m.meters[i].hear(place, bytes / PAIR)
+            if i == 0 && m.listener is .Some(l) { l.hear(place, bytes / PAIR, pair) }
+            pair += bytes / PAIR
+        }
+        if !ok { return .Failed }
+    }
+    if more { return .Going }
+    if Films.status(m.reader) != READ { return .Failed }
+    if m.listener is .Some(l) {
+        let n = std.num.max(m.meters[0].tenths.len(), m.meters[1].tenths.len())
+        for k in 0u64..2 { m.meters[k].skip_to(n * PAIRS) }
+        m.balance = Balance.of(m.meters[0].tenths, m.meters[1].tenths, speaking(l.end(), n))
+    }
+    let .Some((reader, joiner, _)) = read_movie(m.movie, m.balance, 1.0, false) else { return .Failed }
+    Desk.release(m.reader)
+    m.reader = reader
+    m.joiner = .Some(joiner)
+    m.stage = .Listening
+    m.at = 0
+    .Going
+}
+
+/// Gives each part of some data that is together in the memory, and says whether all of it could be read.
+priv fn each_piece(data: Obj, use_it: (u64, u64) -> ()) -> bool needs { Mixer } {
     let from: u64 = 0
     loop {
         let here: u64 = 0
         let all: u64 = 0
         let place: u64 = 0
-        if Mixer.look_at(data, from, mut here, mut all, mut place) != 0 || here == 0 { return .Failed }
-        let one: f32 = 0.0
-        Mixer.loudest(place, 1, mut one, here / 4)
-        m.loudest = std.num.max(m.loudest, one)
+        if Mixer.look_at(data, from, mut here, mut all, mut place) != 0 || here == 0 { return false }
+        use_it(place, here)
         from += here
-        if from >= all { return .Going }
+        if from >= all { return true }
     }
+}
+
+/// Looks for the loudest moment of both sounds together.
+priv fn Mix.listen(mut m: Mix) -> MixStep needs { Mac, Screens, Desk, Films, Mixer } {
+    let .Some(joiner) = m.joiner else { return .Failed }
+    let .Some(sample) = Mixer.next(joiner) else { return if Films.status(m.reader) == READ { m.begin() } else { .Failed } }
+    defer Mac.release_cf(sample)
+    m.at = nanoseconds(Mixer.shown_at(sample))
+    let .Some(data) = Mixer.data_of(sample) else { return .Going }
+    let ok = each_piece(data) { place, bytes =>
+        let one: f32 = 0.0
+        Mixer.loudest(place, 1, mut one, bytes / 4)
+        m.loudest = std.num.max(m.loudest, one)
+    }
+    if ok { .Going } else { .Failed }
 }
 
 /// Reads all from the start again, now with the right volume, and opens the new file.
 priv fn Mix.begin(mut m: Mix) -> MixStep needs { Mac, Screens, Desk, Films, Mixer } {
-    let .Some((reader, joiner, copier)) = read_movie(m.movie, joint_volume(m.loudest.to_f64()), true) else { return .Failed }
-    Desk.release(m.joiner)
+    let .Some((reader, joiner, copier)) = read_movie(m.movie, m.balance, joint_volume(m.loudest.to_f64()), true) else { return .Failed }
+    if m.joiner is .Some(old) { Desk.release(old) }
     Desk.release(m.reader)
     m.reader = reader
-    m.joiner = joiner
+    m.joiner = .Some(joiner)
     m.copier = copier
     if copier.is_none() { return .Failed }
     let .Some(writer) = new_writer(m.new) else { return .Failed }
@@ -243,7 +312,7 @@ priv fn Mix.write(mut m: Mix) -> MixStep needs { Everything } {
         if Films.status(writer) != WRITING { return .Failed }
         if !Films.is_ready(to) { continue }
         moved = true
-        let from = if is_sound { Option.Some(m.joiner) } else { m.copier }
+        let from = if is_sound { m.joiner } else { m.copier }
         if from is .Some(f) && Mixer.next(f) is .Some(sample) {
             defer Mac.release_cf(sample)
             // Some have nothing in them, and only mark a place.
@@ -316,13 +385,16 @@ priv fn Mix.swap(m: Mix) -> bool needs { Mac, Screens, Desk, Mixer } {
 pub fn Mix.old_path(m: Mix) -> str { "${std.path.parent(m.path) ?? ""}/${two_tracks_name(m.path, m.spanish)}" }
 
 /// Lets everything go. What isn't finished is thrown away, and the recording is as it was.
-pub fn Mix.end(mut m: Mix) needs { Mac, Desk, Films, Mixer } {
+pub fn Mix.end(mut m: Mix) needs { Mac, Desk, Films, Mixer, Meters } {
     if Films.status(m.reader) == WRITING { Mixer.stop_reading(m.reader) }
     if m.writer is .Some(w) {
         if Films.status(w) == WRITING { Films.give_up(w) }
         Desk.release(w)
     }
-    for o in [m.copier, m.sound, m.picture] { if o is .Some(one) { Desk.release(one) } }
-    for o in [m.joiner, m.reader, m.movie] { Desk.release(o) }
+    for o in [m.joiner, m.copier, m.sound, m.picture] { if o is .Some(one) { Desk.release(one) } }
+    for o in m.apart { Desk.release(o) }
+    for o in [m.reader, m.movie] { Desk.release(o) }
+    for meter in m.meters { meter.close() }
+    if m.listener is .Some(l) { l.close() }
     let_sleep(m.awake)
 }
