@@ -27,6 +27,14 @@ extern service Stage {
     @objc("title") fn title(o: shotato.Obj) -> shotato.Obj
     @objc("performClick:") fn click(o: shotato.Obj, sender: Option<shotato.Obj>)
     @objc("mainMenu") fn main_menu(app: shotato.Obj) -> Option<shotato.Obj>
+    @objc("performActionForItemAtIndex:") fn choose(menu: shotato.Obj, i: i64)
+    @objc("isHidden") fn is_hidden(line: shotato.Obj) -> bool
+    @objc("toolTip") fn tip(b: shotato.Obj) -> Option<shotato.Obj>
+    @objc("image") fn image(b: shotato.Obj) -> Option<shotato.Obj>
+    @objc("buttons") fn buttons(alert: shotato.Obj) -> shotato.Obj
+    @objc("keyEquivalent") fn keys(b: shotato.Obj) -> shotato.Obj
+    @objc("layout") fn lay_out(alert: shotato.Obj)
+    @objc("window") fn window(alert: shotato.Obj) -> shotato.Obj
     @objc("insertText:replacementRange:") fn insert(v: shotato.Obj, text: shotato.Obj, move at: Span)
 }
 
@@ -92,7 +100,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let pool = shotato.Mac.pool_push()
         defer shotato.Mac.pool_pop(pool)
         let _ = shotato.app()
-        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else { rehearse() + settings() + scrolling() + pins() + across() + in_a_folder() }
+        if args.len() > 0 && args[0] == "--camera" { camera() } else if args.len() > 0 && args[0] == "--keys" { keys() } else {
+            let h = shotato.make_hearer()
+            rehearse() + blind(h) + settings(h) + scrolling() + pins() + across() + in_a_folder()
+        }
     } }
     if wrong == 0 { 0 } else { 1 }
 }
@@ -242,8 +253,65 @@ fn history(home: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.
     }
 }
 
+/// Writes what a view shows as a picture, a light one also when macOS is dark.
+fn save_view(window: shotato.Obj, path: str) needs { Rehearsing } {
+    Stage.set_look(window, Stage.look(Stage.look_class(), shotato.ns("NSAppearanceNameAqua")))
+    let view = shotato.Desk.content(window)
+    let copy = Stage.new_copy(view, Stage.bounds(view))
+    Stage.copy_view(view, Stage.bounds(view), copy)
+    let _ = shotato.Mac.write_data(Stage.as_file(copy, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns(path), true)
+}
+
+/// The next command that gets to the main loop, in up to a second.
+fn next_command() -> Option<shotato.Command> needs { Rehearsing } {
+    for _ in 0..50 {
+        let .Some(e) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 1.0), shotato.ns("kCFRunLoopDefaultMode"), true) else { return .None }
+        if shotato.told(e) is .Some(n) { return shotato.Command.from_number(n) }
+    }
+    .None
+}
+
+/// What is seen while macOS doesn't let Shotato see the screen.
+fn blind(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let menu = shotato.Desk.make(shotato.Desk.menu_class())
+    let button = shotato.Desk.new_button(shotato.Desk.button_class(), shotato.ns(""), h.target, h.action)
+    let bar = shotato.BarMenu.fill(menu, .Some(button), h, false)
+    let wrong = expect(Stage.is_hidden(bar.blind[0]) && Stage.is_hidden(bar.blind[1]), "the menu says nothing of a permission that is there")
+    bar.show_blind(true)
+    wrong += expect(!Stage.is_hidden(bar.blind[0]) && Stage.tip(button) is .Some(t) && shotato.text_of(t) == "Shotato can't see the screen", "the icon and the menu say that it's missing")
+    Stage.choose(menu, 0)
+    wrong += expect(next_command() == .Some(.Allow), "that line of the menu explains it")
+    bar.show_blind(false)
+    wrong += expect(Stage.is_hidden(bar.blind[0]) && Stage.tip(button) is .Some(t) && shotato.text_of(t) == "Shotato", "nothing of it stays when the permission is back")
+
+    let area = shotato.Rect { x: 0.0, y: 0.0, w: 50.0, h: 24.0 }
+    if shotato.Canvas.open(area, 8.0, .None) is .Some(c) {
+        defer c.close()
+        c.fill(area, 0.0, shotato.WHITE, 1.0)
+        for (off, x) in [(false, 14.0f64), (true, 37.0)] { if shotato.menu_picture(off) is .Some(p) {
+            c.image(p, shotato.Rect { x: x - 10.0, y: 3.0, w: 20.0, h: 18.0 })
+            shotato.Mac.release_cf(p)
+        } }
+        if c.picture() is .Some(p) {
+            defer shotato.Mac.release_cf(p)
+            if shotato.png(p) is .Some(data) { let _ = shotato.Mac.write_data(data, shotato.ns("build/potatoes.png"), true) }
+        }
+    }
+    for spanish in [false, true] {
+        let q = shotato.blindness(spanish)
+        let alert = q.window()
+        defer shotato.Desk.release(alert)
+        let buttons = Stage.buttons(alert)
+        let keys = [shotato.text_of(Stage.keys(shotato.Screens.at(buttons, i))) for i in 0..3]
+        wrong += expect(shotato.Screens.count(buttons) == 3 && keys[0] == "\r" && keys[1] == "" && keys[2] == "\u{1B}", "Return opens the System Settings, and Escape leaves it for later")
+        Stage.lay_out(alert)
+        save_view(Stage.window(alert), if spanish { "build/permission-es.png" } else { "build/permission.png" })
+    }
+    wrong
+}
+
 /// The settings: kept, read back, and shown in their window. They go to a place of their own, which is removed.
-fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+fn settings(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let name = shotato.ns("io.github.isturiz.shotato.rehearsal")
     let .Some(store) = shotato.Desk.defaults_of(shotato.Desk.alloc(shotato.Desk.defaults_class()), name) else { return expect(false, "settings can be kept") }
     defer shotato.Desk.release(store)
@@ -264,7 +332,6 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     s.save_last_area(store)
     wrong += expect(shotato.Settings.load(store) == s, "the last tool, its colors and the last area are kept")
 
-    let h = shotato.make_hearer()
     let p = shotato.Preferences.open(h, s, false)
     wrong += expect(shotato.text_of(Stage.title(p.keys[0])) == "⌥⇧X" && shotato.text_of(Stage.title(p.keys[6])) == "—", "the window shows the shortcuts")
     Stage.click(p.keys[1], .None)
@@ -279,12 +346,7 @@ fn settings() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     wrong += expect(shotato.text_of(Stage.title(p.keys[0])).contains("⚠") && shotato.text_of(Stage.title(p.keys[1])) == "Press the keys…", "it says which keys are refused, and which are awaited")
     p.waiting = .None
     p.refresh(shotato.Settings { folder: .Some("/Users/you/Pictures/Captures"), ..shotato.Settings.first() }, [])
-    // The picture for the README is a light one, also when macOS is dark.
-    Stage.set_look(p.window, Stage.look(Stage.look_class(), shotato.ns("NSAppearanceNameAqua")))
-    let view = shotato.Desk.content(p.window)
-    let copy = Stage.new_copy(view, Stage.bounds(view))
-    Stage.copy_view(view, Stage.bounds(view), copy)
-    let _ = shotato.Mac.write_data(Stage.as_file(copy, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns("build/settings.png"), true)
+    save_view(p.window, "build/settings.png")
     shotato.Desk.release(p.window)
 
     let sounds = shotato.Sounds.open()
@@ -396,12 +458,7 @@ fn shortcut() -> bool needs { Rehearsing } {
     // 'keyb', 5 for a shortcut that is pressed, then '----' and 'hkid'.
     if Stage.new_event(0, 0x6b657962, 5, 0.0, 0, mut e) != 0 { return false }
     if Stage.set_key(e, 0x2d2d2d2d, 0x686b6964, 8, Shortcut { owner: 0x53686f74, id: shotato.Command.Words.number().to_u32() }) != 0 { return false }
-    if Stage.send_to(e, shotato.Desk.hot_key_target()) != 0 { return false }
-    for _ in 0..50 {
-        let .Some(found) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 1.0), shotato.ns("kCFRunLoopDefaultMode"), true) else { return false }
-        if shotato.told(found) is .Some(n) { return shotato.Command.from_number(n) == .Some(.Words) }
-    }
-    false
+    Stage.send_to(e, shotato.Desk.hot_key_target()) == 0 && next_command() == .Some(.Words)
 }
 
 fn rehearse() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {

@@ -102,10 +102,11 @@ blood run shotato.bundle.main   # makes build/Shotato.app
 open build/Shotato.app
 ```
 
-Allow Screen Recording when macOS asks, then quit Shotato from its potato in the menu bar and open it
-again.
+Allow Screen Recording when macOS asks, and then open Shotato again. While that permission is missing, the
+potato in the menu bar is crossed out. Its menu, and any shortcut that needs to see the screen, help to give
+it.
 
-macOS ties that permission to the signature of the app. To keep it from one build to the next, sign with
+macOS ties that permission to the signature of the app, and takes it away when the signature changes. To keep it from one build to the next, sign with
 a certificate of yours, as `security find-identity -v -p codesigning` names it:
 
 ```sh

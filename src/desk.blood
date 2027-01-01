@@ -61,6 +61,18 @@ pub extern service Desk {
     @objc("setInformativeText:") fn explain(alert: Obj, text: Obj)
     @objc("addButtonWithTitle:") fn add_answer_button(alert: Obj, title: Obj) -> Obj
     @objc("runModal") fn answer_of(alert: Obj) -> i64
+    @objc_class("NSWorkspace") fn workspace_class() -> Obj
+    @objc("sharedWorkspace") fn workspace(cls: Obj) -> Obj
+    @objc("URLWithString:") fn web_url(cls: Obj, text: Obj) -> Option<Obj>
+    @objc("openURL:") fn open_url(w: Obj, url: Obj) -> bool
+    @objc_class("NSBundle") fn bundle_class() -> Obj
+    @objc("mainBundle") fn own_bundle(cls: Obj) -> Obj
+    @objc("bundleURL") fn place_of(bundle: Obj) -> Obj
+    @objc_class("NSWorkspaceOpenConfiguration") fn opening_class() -> Obj
+    @objc("configuration") fn opening(cls: Obj) -> Obj
+    @objc("setCreatesNewApplicationInstance:") fn open_another(how: Obj, on: bool)
+    @objc("openApplicationAtURL:configuration:completionHandler:")
+    fn open_app(w: Obj, url: Obj, how: Obj, done: objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>)
 
     // Windows and layers
     @objc("alloc") fn alloc(cls: Obj) -> Obj
@@ -240,6 +252,8 @@ pub enum Command {
     Words
     Past
     EmptyPast
+    /// Says how to give Shotato the permission that it misses.
+    Allow
     Preferences
     About
     Quit
@@ -263,8 +277,8 @@ pub enum Command {
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 24] = [
-    .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past, .EmptyPast, .Preferences, .About, .Quit
+pub const COMMANDS: [Command; 25] = [
+    .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Past, .EmptyPast, .Allow, .Preferences, .About, .Quit
     .OpenAtLogin, .KeepHistory, .RememberHand, .PlaySounds, .ChooseFolder, .SystemFolder, .FirstShortcuts
     .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish
 ]
@@ -402,19 +416,61 @@ pub fn read_picture(path: str) -> Option<Obj> needs { Mac, Desk } {
     Desk.read_image(reader, 0, .None)
 }
 
-pub struct Question { pub title: str, pub details: str, pub yes: str, pub no: str }
+/// The first answer is the one for Return, and the last one is for Escape.
+pub struct Question { pub title: str, pub details: str, pub answers: Vec<str> }
 
-/// Asks before something that can't be undone.
-pub fn confirm(q: Question) -> bool needs { Mac, Desk } {
+/// The window of a question. Whoever asks releases it.
+pub fn Question.window(q: Question) -> Obj needs { Mac, Desk } {
     let alert = Desk.make(Desk.alert_class())
-    defer Desk.release(alert)
     Desk.ask(alert, ns(q.title))
     Desk.explain(alert, ns(q.details))
-    let _ = Desk.add_answer_button(alert, ns(q.yes))
-    let _ = Desk.add_answer_button(alert, ns(q.no))
+    for i in 0..q.answers.len() {
+        let button = Desk.add_answer_button(alert, ns(q.answers[i]))
+        // macOS does this by itself only for a button that says "Cancel".
+        if i > 0 && i + 1 == q.answers.len() { Desk.set_line_key(button, ns("\u{1B}")) }
+    }
+    alert
+}
+
+/// Asks, and waits for the answer: its place among those of the question.
+pub fn Question.ask(q: Question) -> u64 needs { Mac, Desk } {
+    let alert = q.window()
+    defer Desk.release(alert)
     Desk.activate(app(), true)
-    // 1000 is the first button.
-    Desk.answer_of(alert) == 1000
+    // macOS counts the buttons from 1000.
+    std.num.max(Desk.answer_of(alert) - 1000, 0).to_u64()
+}
+
+/// What to say when macOS doesn't let Shotato see the screen.
+pub fn blindness(spanish: bool) -> Question {
+    if spanish {
+        Question {
+            title: "Shotato no puede ver la pantalla"
+            details: "macOS no le ha dado permiso para grabar la pantalla, o se lo ha quitado. Activa Shotato en Privacidad y seguridad, en la grabación de pantalla. Si allí ya sale activado, apágalo y vuelve a encenderlo.\n\nPuede que macOS no se lo dé hasta que Shotato se abra otra vez."
+            answers: ["Abrir Ajustes del Sistema", "Reabrir Shotato", "Ahora no"]
+        }
+    } else {
+        Question {
+            title: "Shotato can't see the screen"
+            details: "macOS hasn't given it the permission to record the screen, or has taken it away. Turn Shotato on in Privacy & Security, under Screen Recording. If it's already on there, turn it off and on again.\n\nmacOS may not give it until Shotato is opened again."
+            answers: ["Open System Settings", "Reopen Shotato", "Not Now"]
+        }
+    }
+}
+
+/// Opens a page of Privacy & Security in the System Settings.
+pub fn open_privacy(page: str) -> bool needs { Mac, Desk } {
+    let .Some(url) = Desk.web_url(Desk.url_class(), ns("x-apple.systempreferences:com.apple.preference.security?$page")) else { return false }
+    Desk.open_url(Desk.workspace(Desk.workspace_class()), url)
+}
+
+/// Opens this app once more, and says whether it's there. The one that asks has to end then.
+pub fn open_again() -> bool needs { Capturing, Desk, std.Unsafe } {
+    let how = Desk.opening(Desk.opening_class())
+    Desk.open_another(how, true)
+    let .Some(new) = ask() { done => Desk.open_app(Desk.workspace(Desk.workspace_class()), Desk.place_of(Desk.own_bundle(Desk.bundle_class())), how, done) }.wait() else { return false }
+    Mac.release_cf(new)
+    true
 }
 
 /// Asks for a folder.

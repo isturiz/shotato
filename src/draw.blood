@@ -145,6 +145,14 @@ pub fn Canvas.erase_dot(c: Canvas, center: Point, radius: f64) needs { Mac } {
     c.dot(center, radius, BLACK, 1.0)
 }
 
+/// Takes a line away from what is drawn.
+pub fn Canvas.erase_line(c: Canvas, from: Point, to: Point, width: f64) needs { Mac } {
+    Mac.keep_state(c.context)
+    defer Mac.restore_state(c.context)
+    Mac.blend(c.context, 23)
+    c.stroke([from, to], width, BLACK, 1.0)
+}
+
 /// How text looks: its font and color.
 @derive(Copy)
 pub struct Ink { priv look: Obj }

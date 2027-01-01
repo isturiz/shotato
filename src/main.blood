@@ -11,8 +11,9 @@ priv struct State {
     settings: Settings
     sounds: Sounds
     hearer: Hearer
-    /// The lines of the menu that have shortcuts.
-    lines: Vec<(Command, Obj)>
+    bar: BarMenu
+    /// Whether macOS doesn't let Shotato see the screen, and when to look again if it does.
+    blind: Option<u64> = .None
     /// The menu of pinned pictures.
     pin_menu: Obj
     /// The shortcuts that macOS hears for us.
@@ -35,11 +36,12 @@ pub fn main() needs { std.sys.Env, std.sys.Fs } {
         let spanish = in_spanish()
         let hearer = make_hearer()
         make_main_menu(hearer, spanish)
-        let lines = add_menu(hearer, spanish)
-        let state = State { window_class: make_window_class(), spanish, settings: Settings.load(own_store()), sounds: Sounds.open(), hearer, lines, pin_menu: make_pin_menu(hearer, spanish) }
+        let bar = add_menu(hearer, spanish)
+        let state = State { window_class: make_window_class(), spanish, settings: Settings.load(own_store()), sounds: Sounds.open(), hearer, bar, pin_menu: make_pin_menu(hearer, spanish) }
         // Another app may have one of them.
         if !hear_shortcuts() || !state.use_shortcuts().is_empty() { Desk.beep() }
-        if Screens.may_capture() { warm_up() } else { let _ = Screens.ask_to_capture() }
+        // macOS asks for the permission only once each time that Shotato is opened.
+        if state.can_see() { warm_up() } else { let _ = Screens.ask_to_capture() }
         Mac.pool_pop(pool)
         while true { if !turn(mut state) { return } }
     } }
@@ -53,7 +55,7 @@ priv fn State.use_shortcuts(mut s: State) -> Vec<Command> needs { Mac, Desk } {
         let .Some(k) = s.settings.shortcut(c) else { continue }
         if add_shortcut(k.code, k.carbon(), c) is .Some(key) { s.keys.push(key) } else { refused.push(c) }
     }
-    for (c, line) in s.lines {
+    for (c, line) in s.bar.lines {
         let k = s.settings.shortcut(c)
         // A menu can show only keys that type something.
         let shown = if k is .Some(keys) && std.text.char_count(keys.name) == 1 { keys.name.lower() } else { "" }
@@ -73,16 +75,50 @@ priv fn warm_up() needs { Everything, std.Unsafe } {
     for p in photograph(displays()) { Mac.release_cf(p.picture) }
 }
 
+// The permission to see the screen
+
+/// Between two looks at whether the permission is there now.
+priv const LOOK_AGAIN: u64 = 3_000_000_000
+
+/// Whether macOS lets Shotato see the screen. The icon and the menu say it when it doesn't.
+priv fn State.can_see(mut s: State) -> bool needs { Everything, std.Unsafe } {
+    let sees = Screens.may_capture()
+    if sees == s.blind.is_some() { s.bar.show_blind(!sees) }
+    s.blind = if sees { .None } else { .Some(std.perf.now_ns() + LOOK_AGAIN) }
+    sees
+}
+
+/// Says that the permission is missing, and helps to give it.
+priv fn State.explain_blindness(mut s: State) needs { Running } {
+    let answer = blindness(s.spanish).ask()
+    if answer == 0 && !open_privacy("Privacy_ScreenCapture") { Desk.beep() }
+    if answer != 1 { return }
+    // The new one needs the shortcuts.
+    s.drop_shortcuts()
+    if open_again() { tell(Command.Quit.number()) } else {
+        let _ = s.use_shortcuts()
+        Desk.beep()
+    }
+}
+
+/// When there is something to do even if nothing happens.
+priv fn State.deadline(s: State) -> Option<u64> {
+    let first = s.blind
+    if s.scroll is .Some(scroll) { first = .Some(std.num.min(first ?? scroll.next, scroll.next)) }
+    first
+}
+
 /// Waits for an event and handles it. Says `false` when the app has to end.
 priv fn turn(mut s: State) -> bool needs { Running } {
     let pool = Mac.pool_push()
     defer Mac.pool_pop(pool)
-    let until = if s.scroll is .Some(scroll) {
+    let until = if s.deadline() is .Some(next) {
         let now = std.perf.now_ns()
-        Desk.later(Desk.date_class(), if scroll.next > now { (scroll.next - now).to_f64() / 1.0e9 } else { 0.0 })
+        Desk.later(Desk.date_class(), if next > now { (next - now).to_f64() / 1.0e9 } else { 0.0 })
     } else { Desk.never(Desk.date_class()) }
     let event = Desk.next_event(app(), std.u64.MAX, until, ns("kCFRunLoopDefaultMode"), true)
     if s.scroll is .Some(scroll) && std.perf.now_ns() >= scroll.next { s.step_scroll() }
+    if s.blind is .Some(next) && std.perf.now_ns() >= next && s.can_see() { warm_up() }
     let .Some(e) = event else { return true }
     if told(e) is .Some(n) {
         if n > NEW_KEYS {
@@ -125,6 +161,7 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Words => s.begin(.Words, .Nothing)
         .Past => s.open_past()
         .EmptyPast => s.empty_past()
+        .Allow => s.explain_blindness()
         .Preferences => s.open_preferences()
         .About => show_about(s.spanish)
         _ => {}
@@ -218,8 +255,8 @@ priv enum Selected {
 
 /// Freezes all displays.
 priv fn State.begin(mut s: State, purpose: Purpose, selected: Selected) needs { Running } {
-    if !Screens.may_capture() {
-        let _ = Screens.ask_to_capture()
+    if !s.can_see() {
+        s.explain_blindness()
         return
     }
     let on = displays()
@@ -467,11 +504,11 @@ priv fn use_past(name: str, use_it: (Obj) -> bool) -> bool needs { Running } {
 
 priv fn State.empty_past(s: State) needs { Running } {
     let question = if s.spanish {
-        Question { title: "¿Vaciar el historial?", details: "Se borrarán las capturas del historial. Las que guardaste como archivo se quedan.", yes: "Vaciar", no: "Cancelar" }
+        Question { title: "¿Vaciar el historial?", details: "Se borrarán las capturas del historial. Las que guardaste como archivo se quedan.", answers: ["Vaciar", "Cancelar"] }
     } else {
-        Question { title: "Empty the history?", details: "The captures in the history will be deleted. Those that you saved as files stay.", yes: "Empty", no: "Cancel" }
+        Question { title: "Empty the history?", details: "The captures in the history will be deleted. Those that you saved as files stay.", answers: ["Empty", "Cancel"] }
     }
-    if confirm(question) {
+    if question.ask() == 0 {
         forget_old(0)
         s.play(.Removed)
     }
@@ -504,14 +541,41 @@ priv fn add_command(menu: Obj, h: Hearer, c: Command, title: str, key: str) -> O
     line
 }
 
-/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs. Gives the lines that have shortcuts.
-priv fn add_menu(h: Hearer, spanish: bool) -> Vec<(Command, Obj)> needs { Mac, Desk, std.Unsafe } {
-    let item = Desk.retain(Desk.new_item(Desk.system_bar(Desk.bar_class()), -2.0))
-    if Desk.item_button(item) is .Some(button) {
-        Desk.set_tip(button, ns("Shotato"))
-        if menu_icon() is .Some(icon) { Desk.set_image(button, icon) }
+/// The icon in the menu bar, and the lines of its menu that change.
+pub struct BarMenu {
+    pub button: Option<Obj>
+    /// Those that have shortcuts.
+    pub lines: Vec<(Command, Obj)>
+    /// What is there only while Shotato can't see the screen.
+    pub blind: [Obj; 2]
+    priv spanish: bool
+}
+
+/// Shows the icon and the menu of a Shotato that sees the screen, or of one that doesn't.
+pub fn BarMenu.show_blind(b: BarMenu, blind: bool) needs { Mac, Desk, std.Unsafe } {
+    for line in b.blind { Desk.set_hidden(line, !blind) }
+    let .Some(button) = b.button else { return }
+    Desk.set_tip(button, ns(if blind { blindness(b.spanish).title } else { "Shotato" }))
+    if menu_icon(blind) is .Some(icon) {
+        Desk.set_image(button, icon)
+        Desk.release(icon)
     }
+}
+
+/// The icon in the menu bar with its menu. macOS keeps both as long as the app runs.
+priv fn add_menu(h: Hearer, spanish: bool) -> BarMenu needs { Mac, Desk, std.Unsafe } {
+    let item = Desk.retain(Desk.new_item(Desk.system_bar(Desk.bar_class()), -2.0))
     let menu = Desk.make(Desk.menu_class())
+    let bar = BarMenu.fill(menu, Desk.item_button(item), h, spanish)
+    Desk.set_menu(item, menu)
+    bar
+}
+
+/// Puts all the lines in the menu of a button.
+pub fn BarMenu.fill(menu: Obj, button: Option<Obj>, h: Hearer, spanish: bool) -> BarMenu needs { Mac, Desk, std.Unsafe } {
+    let allow = add_command(menu, h, .Allow, Command.Allow.title(spanish), "")
+    let under = Desk.separator(Desk.line_class())
+    Desk.add_line(menu, under)
     let lines: Vec<(Command, Obj)> = []
     for c in SHORTCUTS {
         if c == .Past { Desk.add_line(menu, Desk.separator(Desk.line_class())) }
@@ -522,8 +586,9 @@ priv fn add_menu(h: Hearer, spanish: bool) -> Vec<(Command, Obj)> needs { Mac, D
     let _ = add_command(menu, h, .About, Command.About.title(spanish), "")
     Desk.add_line(menu, Desk.separator(Desk.line_class()))
     let _ = add_command(menu, h, .Quit, Command.Quit.title(spanish), "")
-    Desk.set_menu(item, menu)
-    lines
+    let bar = BarMenu { button, lines, blind: [allow, under], spanish }
+    bar.show_blind(false)
+    bar
 }
 
 priv fn make_pin_menu(h: Hearer, spanish: bool) -> Obj needs { Mac, Desk } {
@@ -571,6 +636,7 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .Scroll => if spanish { "Captura con desplazamiento" } else { "Scrolling Capture" }
         .Words => if spanish { "Copiar texto de la pantalla" } else { "Copy Text from Screen" }
         .Past => if spanish { "Historial" } else { "History" }
+        .Allow => if spanish { "⚠︎ Permitir que vea la pantalla…" } else { "⚠︎ Let It See the Screen…" }
         .Preferences => if spanish { "Ajustes…" } else { "Settings…" }
         .About => if spanish { "Acerca de Shotato" } else { "About Shotato" }
         .Quit => if spanish { "Salir de Shotato" } else { "Quit Shotato" }

@@ -122,10 +122,10 @@ priv const SECOND: i64 = 1_000_000_000
 
 /// An answer that macOS gives on another thread.
 @derive(Copy)
-priv struct Answer { slot: std.ffi.MutPtr<u64>, ready: Signal }
+pub struct Answer { priv slot: std.ffi.MutPtr<u64>, priv ready: Signal }
 
 /// Asks something, without waiting for the answer.
-priv fn ask(f: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> Answer needs { Capturing, std.Unsafe } {
+pub fn ask(f: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> Answer needs { Capturing, std.Unsafe } {
     // Neither is freed, because a late answer would still use them.
     let slot = Screens.zeroed(1, 8)
     let ready = Screens.new_signal(0)
@@ -139,7 +139,7 @@ priv fn ask(f: (objc.OnceBlock<fn(Option<Obj>, Option<Obj>) -> ()>) -> ()) -> An
 }
 
 /// Waits for an answer. Whoever asks releases it. `None` after a failure or five seconds.
-priv fn Answer.wait(a: Answer) -> Option<Obj> needs { Screens, std.Unsafe } {
+pub fn Answer.wait(a: Answer) -> Option<Obj> needs { Screens, std.Unsafe } {
     if Screens.wait(a.ready, Screens.time_from(0, SECOND * 5)) != 0 { return .None }
     let raw = a.slot.read()
     if raw == 0 { .None } else { .Some(Obj { raw }) }
