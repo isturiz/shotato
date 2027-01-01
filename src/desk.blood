@@ -256,7 +256,7 @@ pub extern service Desk {
 pub const OWN_EVENT: u64 = 15
 priv const OWN_SUBTYPE: i16 = 77
 
-pub bundle Everything = { Capturing, Desk, Films }
+pub bundle Everything = { Capturing, Desk, Films, Mixer }
 
 @derive(Copy, Eq, Show)
 pub enum Command {
@@ -294,6 +294,7 @@ pub enum Command {
     FilmSound
     FilmVoice
     FilmCount
+    JoinSounds
     // While it records
     Pause
     /// Throws the recording away.
@@ -318,10 +319,10 @@ pub enum Command {
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 38] = [
+pub const COMMANDS: [Command; 39] = [
     .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Record, .Past, .EmptyPast, .Allow, .Preferences, .About, .Quit
     .OpenAtLogin, .KeepHistory, .RememberHand, .PlaySounds, .ChooseFolder, .SystemFolder, .FirstShortcuts
-    .FilmPointer, .FilmClicks, .FilmMenuBar, .FilmSound, .FilmVoice, .FilmCount, .Pause, .Drop
+    .FilmPointer, .FilmClicks, .FilmMenuBar, .FilmSound, .FilmVoice, .FilmCount, .JoinSounds, .Pause, .Drop
     .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish, .Voice, .Sleep, .FilmEnded, .Dropped
 ]
 

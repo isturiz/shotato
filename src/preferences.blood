@@ -10,6 +10,7 @@ pub struct Preferences {
     priv folder: Obj
     /// What goes into recordings, in the order of `RECIPE`.
     priv recipe: Vec<Obj>
+    priv joins: Obj
     /// The buttons with the keys, one for each of `SHORTCUTS`.
     priv keys: Vec<Obj>
     /// The command that waits for its new keys.
@@ -21,8 +22,8 @@ pub struct Preferences {
 @derive(Copy)
 pub struct Hearer { pub target: Obj, pub action: Selector }
 
-priv const HEIGHT: f64 = 412.0
-/// The settings are at the left, and the shortcuts at the right.
+priv const HEIGHT: f64 = 524.0
+/// The settings are at the left, and the shortcuts at the right. What is being tried is below both.
 priv const COLUMN: f64 = 400.0
 priv const LEFT_EDGE: f64 = 24.0
 priv const RIGHT_EDGE: f64 = LEFT_EDGE + COLUMN + 40.0
@@ -127,7 +128,14 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
     let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: RIGHT_EDGE, y: under, w: COLUMN, h: 16.0 })
     let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: RIGHT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
 
-    let p = Preferences { window, login, history, hand, sounds, folder, recipe, keys, spanish }
+    // Its settings have the names that they'll keep, so that what stays only moves to another place.
+    let both = RIGHT_EDGE + COLUMN - LEFT_EDGE
+    heading(window, "Labs", LEFT_EDGE, 412.0)
+    let _ = note(window, if spanish { "Experimentos. Están desactivados hasta que los actives, y pueden cambiar o desaparecer." } else { "Experiments. They are off until you turn them on, and may change or go away." }, Rect { x: LEFT_EDGE, y: 433.0, w: both, h: 16.0 })
+    let joins = checkbox(window, h, if spanish { "Juntar en una pista el sonido del Mac y el micrófono" } else { "Put the sound of the Mac and the microphone in one track" }, .JoinSounds, Rect { w: both, ..row(460.0) })
+    let _ = note(window, if spanish { "Para navegadores y apps que solo reproducen una. Se juntan al terminar la grabación, y la que tiene dos pistas va a la papelera." } else { "For browsers and apps that play only one of them. They are joined when the recording ends, and the one with two tracks goes to the Trash." }, Rect { x: LEFT_EDGE + 20.0, y: 482.0, w: both - 20.0, h: 16.0 })
+
+    let p = Preferences { window, login, history, hand, sounds, folder, recipe, joins, keys, spanish }
     p.refresh(s, [])
     p
 }
@@ -139,6 +147,7 @@ pub fn Preferences.refresh(p: Preferences, s: Settings, refused: Vec<Command>) n
     Desk.set_checked(p.hand, if s.remembers_hand { 1 } else { 0 })
     Desk.set_checked(p.sounds, if s.plays_sounds { 1 } else { 0 })
     for i in 0..RECIPE.len() { Desk.set_checked(p.recipe[i], if s.recipe.has(RECIPE[i]) { 1 } else { 0 }) }
+    Desk.set_checked(p.joins, if s.joins_sounds { 1 } else { 0 })
     Desk.set_text(p.folder, ns(match s.folder {
         .Some(path) => path.clone()
         .None => "${system_folder()}  ·  macOS"

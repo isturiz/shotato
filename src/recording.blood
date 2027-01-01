@@ -116,10 +116,7 @@ pub fn Recording.turn(mut r: Recording) needs { Everything, std.Unsafe } {
 pub fn Recording.close(mut r: Recording) -> bool needs { Everything, std.Unsafe } {
     r.hide_number()
     let has = false
-    if r.film is .Some(running) {
-        let film = running
-        has = film.stop()
-    }
+    if r.film is .Some(film) { has = film.stop() }
     r.film = .None
     if r.edge is .Some(w) { Desk.hide(w, .None); Desk.release(w) }
     r.edge = .None

@@ -26,6 +26,8 @@ pub struct Settings {
     pub last_area: Option<Rect>
     /// What goes into recordings.
     pub recipe: Recipe
+    /// Whether the two sounds of a recording are put in one track when it ends.
+    pub joins_sounds: bool
 }
 
 /// The keys at the start, all with Command and Shift. The one to record has Option too: without it, it reloads a page in browsers.
@@ -34,7 +36,7 @@ pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
     [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT | k.2, name: k.1.clone() }) for k in keys]
 }
 
-pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None, recipe: FIRST_RECIPE } }
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None, recipe: FIRST_RECIPE, joins_sounds: false } }
 
 pub const FIRST_RECIPE: Recipe = Recipe { pointer: true, clicks: true, menu_bar: false, sound: false, voice: false, counts: true }
 
@@ -189,6 +191,7 @@ pub fn Settings.load(store: Obj) -> Settings needs { Mac, Desk } {
     if Desk.setting(store, ns("hand")) is .Some(text) && read_hand(text_of(text)) is .Some(h) { s.hand = h }
     s.plays_sounds = is_on(store, "playsSounds", s.plays_sounds)
     if Desk.setting(store, ns("lastArea")) is .Some(text) { s.last_area = read_area(text_of(text)) }
+    s.joins_sounds = is_on(store, "joinsSounds", s.joins_sounds)
     let first = s.recipe
     s.recipe = Recipe {
         pointer: is_on(store, "recordsPointer", first.pointer), clicks: is_on(store, "recordsClicks", first.clicks), menu_bar: is_on(store, "recordsMenuBar", first.menu_bar)
@@ -207,6 +210,7 @@ pub fn Settings.save(s: Settings, store: Obj) needs { Mac, Desk } {
     Desk.set_setting(store, ns(s.folder.clone() ?? ""), ns("folder"))
     set_on(store, "remembersHand", s.remembers_hand)
     set_on(store, "playsSounds", s.plays_sounds)
+    set_on(store, "joinsSounds", s.joins_sounds)
     let r = s.recipe
     for (key, on) in [("recordsPointer", r.pointer), ("recordsClicks", r.clicks), ("recordsMenuBar", r.menu_bar), ("recordsSound", r.sound), ("recordsMicrophone", r.voice), ("countsToRecord", r.counts)] { set_on(store, key, on) }
     s.save_hand(store)

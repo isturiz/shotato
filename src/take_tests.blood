@@ -3,9 +3,9 @@ namespace shotato
 priv const ROOM: Rect = Rect { x: 0.0, y: 33.0, w: 1512.0, h: 880.0 }
 
 test "the panel of a recording is all in the room that macOS leaves" {
-    for has_note in [false, true] {
+    for notes in [0u64, 1, 2] {
         for room in [ROOM, Rect { x: -1200.0, y: 100.0, w: 1200.0, h: 300.0 }] {
-            let s = take_sheet(room, has_note)
+            let s = take_sheet(room, notes)
             assert s.area.intersect(room) == s.area
             for (_, place) in s.buttons { assert place.intersect(s.area) == place && place.intersect(s.picture).is_empty() }
             assert s.picture.intersect(s.area) == s.picture
@@ -14,7 +14,7 @@ test "the panel of a recording is all in the room that macOS leaves" {
 }
 
 test "each place of the panel does one thing" {
-    let s = take_sheet(ROOM, false)
+    let s = take_sheet(ROOM, 0)
     assert s.at(s.picture.center()) == .Open
     // It's over the picture.
     assert s.at(s.close.center()) == .Close

@@ -80,7 +80,7 @@ its ends. A discarded recording goes to the Trash.
 - The settings have the pointer, a circle where you click, the sound of the Mac and the microphone. The last
   two are off at first, and macOS asks for the microphone when you turn it on.
 - With both sounds, each has a track of its own. QuickTime Player plays them together, but browsers play only
-  the first one, which is the microphone.
+  the first one, which is the microphone. [Labs](#labs) can put them in one.
 
 The file is written in pieces of two seconds that can be played on their own. If Shotato or the Mac is cut
 off, what was recorded up to the last piece is there, and Shotato shows it the next time that it's opened. A
@@ -117,6 +117,16 @@ any, and `Esc` leaves it as it was. To replace an app that you already use, take
 first.
 
 Shotato never uses the network, and macOS reads text and encodes recordings on your Mac.
+
+### Labs
+
+What is being tried is in Labs, in the settings. It's off until you turn it on, and may change or go away.
+
+- **Put the sound of the Mac and the microphone in one track**, for browsers and apps that play only one of
+  them. They are joined when the recording ends, both as loud as they were, or a little less if together they
+  would be cut off at the top. The picture is copied as it is. An hour takes about a minute, and the panel
+  shows how far it is. The recording with two tracks goes to the Trash only when the new file is whole. If
+  that fails, or you quit Shotato before, it stays as it was.
 
 ## Build
 

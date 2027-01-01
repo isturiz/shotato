@@ -23,6 +23,9 @@ priv struct State {
     scroll: Option<Scroll> = .None
     /// The only one that leaves captures be taken meanwhile.
     recording: Option<Recording> = .None
+    /// The recording whose sounds are being joined, and those that wait for it.
+    joining: Option<Joining> = .None
+    to_join: Vec<(str, Ending)> = []
     /// The last recording, while it's shown.
     take: Option<Take> = .None
     preferences: Option<Preferences> = .None
@@ -32,7 +35,7 @@ priv struct State {
 }
 
 pub fn main() needs { std.sys.Env, std.sys.Fs } {
-    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films, objc.BlockSys, objc.DarwinBlockRuntime } {
+    provide { std.Unsafe } { provide { Mac, Screens, Desk, Films, Mixer, objc.BlockSys, objc.DarwinBlockRuntime } {
         let pool = Mac.pool_push()
         // An app without a Dock icon.
         let _ = Desk.set_policy(app(), 1)
@@ -110,6 +113,7 @@ priv fn State.explain_blindness(mut s: State) needs { Running } {
 priv fn State.deadline(s: State) -> Option<u64> {
     let first = sooner(s.blind, if s.scroll is .Some(scroll) { .Some(scroll.next) } else { .None })
     first = sooner(first, if s.recording is .Some(r) { r.next } else { .None })
+    first = sooner(first, if s.joining is .Some(j) { .Some(j.next) } else { .None })
     sooner(first, if s.take is .Some(t) { t.until } else { .None })
 }
 
@@ -135,6 +139,7 @@ priv fn turn(mut s: State) -> bool needs { Running } {
     if s.blind is .Some(next) && now >= next && s.can_see() { warm_up() }
     if s.recording is .Some(r) && r.next is .Some(next) && now >= next { s.step_recording() }
     if s.take is .Some(t) && t.until is .Some(until) && now >= until { s.look_at_take(now) }
+    if s.joining is .Some(j) && now >= j.next { s.join_sounds(now) }
     let .Some(e) = event else { return true }
     if told(e) is .Some(n) {
         if n > NEW_KEYS {
@@ -145,6 +150,8 @@ priv fn turn(mut s: State) -> bool needs { Running } {
         if command == .Quit {
             // The movie has to be closed, or its last seconds would be missing.
             if s.recording is .Some(_) { s.end_recording(.Asked) }
+            // The recording is whole without it.
+            if std.mem.replace(mut s.joining, .None) is .Some(j) { j.mix.end() }
             return false
         }
         s.obey(command)
@@ -160,7 +167,7 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Finish => { s.finish_scroll(); return }
         .PinCopy | .PinSave | .PinClose | .PinCloseAll => { s.obey_pin(command); return }
         .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
-        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .Voice => { s.change(command); return }
+        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds | .Voice => { s.change(command); return }
         .Pause => { s.turn_recording(); return }
         .Drop => { s.drop_recording(); return }
         .FilmEnded => { s.step_recording(); return }
@@ -222,6 +229,7 @@ priv fn State.change(mut s: State, command: Command) needs { Running } {
         .FilmMenuBar => { s.settings.recipe.menu_bar = !s.settings.recipe.menu_bar }
         .FilmSound => { s.settings.recipe.sound = !s.settings.recipe.sound }
         .FilmCount => { s.settings.recipe.counts = !s.settings.recipe.counts }
+        .JoinSounds => { s.settings.joins_sounds = !s.settings.joins_sounds }
         .FilmVoice => { s.settings.recipe.voice = !s.settings.recipe.voice && hearing(s.spanish) == .Hears }
         .Voice => { s.settings.recipe.voice = microphone() is .Allowed }
         _ => {}
@@ -543,8 +551,71 @@ priv fn State.end_recording(mut s: State, why: Ending) needs { Running } {
     s.show_recording()
     if counted { return }
     save_film("", own_store())
-    if has { s.play(.Filmed) }
-    if !has || !s.show_take(path, why) { Desk.beep() }
+    if !has { Desk.beep(); return }
+    s.play(.Filmed)
+    s.hand_over(path, why)
+}
+
+/// A recording whose sounds are being joined.
+priv struct Joining {
+    mix: Mix
+    why: Ending
+    /// When it goes on.
+    next: u64
+    /// When to show that it takes its time.
+    notice: u64
+    shown: bool = false
+}
+
+/// Less than this isn't noticed.
+priv const NOTICED: u64 = 700_000_000
+/// How long the main loop works on a mix before it looks at the rest.
+priv const SHIFT_LENGTH: u64 = 8_000_000
+
+/// Shows a finished recording, and before that joins its sounds if the user wants it.
+priv fn State.hand_over(mut s: State, path: str, why: Ending) needs { Running } {
+    if !s.settings.joins_sounds || !has_two_sounds(path) {
+        if !s.show_take(path, why, true) { Desk.beep() }
+        return
+    }
+    if s.joining.is_some() { s.to_join.push((path.clone(), why)); return }
+    let now = std.perf.now_ns()
+    if Mix.open(path, s.spanish) is .Some(mix) { s.joining = .Some(Joining { mix, why, next: now, notice: now + NOTICED }) } else { let _ = s.show_take(path, why, false) }
+}
+
+/// Goes on with the sounds for a moment.
+priv fn State.join_sounds(mut s: State, now: u64) needs { Running } {
+    let .Some(j) = std.mem.replace(mut s.joining, .None) else { return }
+    let step = j.mix.work(now + SHIFT_LENGTH)
+    let path = j.mix.path.clone()
+    if step == .Going || step == .Waiting {
+        j.next = if step == .Waiting { now + SHIFT_LENGTH } else { now }
+        if now >= j.notice && !j.shown {
+            j.shown = true
+            let _ = s.show_take(path, j.why, true)
+        }
+        if s.take is .Some(_) { s.show_progress(path, j.mix.percent()) }
+        s.joining = .Some(move j)
+        return
+    }
+    let why = j.why
+    // Closed by the user, it doesn't come back, unless something went wrong.
+    let wanted = !j.shown || (if s.take is .Some(t) { t.path == path } else { false })
+    // If it can't go there, it stays beside the new one.
+    if step == .Done { let _ = trash(j.mix.old_path()) }
+    j.mix.end()
+    // A recording that the user has taken away meanwhile isn't missed.
+    if (wanted || step == .Failed) && file_size(path) > 0 && !s.show_take(path, why, step == .Done) { Desk.beep() }
+    if s.to_join.is_empty() { return }
+    let (next, its_end) = s.to_join[0].clone()
+    s.to_join = [s.to_join[i].clone() for i in 1..s.to_join.len()]
+    s.hand_over(next, its_end)
+}
+
+priv fn State.show_progress(mut s: State, path: str, percent: u64) needs { Mac, Desk, std.Unsafe } {
+    let .Some(t) = std.mem.replace(mut s.take, .None) else { return }
+    if t.path == path { t.join(percent) }
+    s.take = .Some(move t)
 }
 
 /// Throws the recording away. It goes on while the user thinks about it.
@@ -572,11 +643,14 @@ priv fn State.show_time(s: State) needs { Mac, Desk } {
     s.bar.show_time(if r.clock.paused.is_some() { "❙❙ $time" } else { time })
 }
 
-/// Shows the file of a recording, on the display with the pointer. Says `false` when it can't be played.
-priv fn State.show_take(mut s: State, path: str, why: Ending) -> bool needs { Running } {
+/// Shows the file of a recording, on the display with the pointer, and says so when its sounds couldn't be `joined`. Gives `false` when it can't be played.
+priv fn State.show_take(mut s: State, path: str, why: Ending, joined: bool) -> bool needs { Running } {
     s.close_take()
     let .Some(display) = pointed_display() else { return false }
-    let .Some(t) = Take.open(s.window_class, display, path, why.note(s.spanish), s.spanish) else { return false }
+    let notes: Vec<str> = []
+    if why.note(s.spanish) is .Some(text) { notes.push(text.clone()) }
+    if !joined { notes.push(if s.spanish { "No se pudo juntar el sonido: sigue en dos pistas." } else { "The sounds couldn't be joined: it has two tracks." }) }
+    let .Some(t) = Take.open(s.window_class, display, path, move notes, s.spanish) else { return false }
     t.show()
     s.take = .Some(move t)
     true
@@ -605,7 +679,7 @@ priv fn State.hear_take(mut s: State, event: Obj) -> bool needs { Running } {
 priv fn State.find_lost_film(mut s: State) needs { Running } {
     let .Some(path) = lost_film(own_store()) else { return }
     save_film("", own_store())
-    let _ = s.show_take(path, .Cut)
+    if file_size(path) > 0 { s.hand_over(path, .Cut) }
 }
 
 // Pinned pictures
@@ -875,6 +949,6 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .PinClose => if spanish { "Cerrar" } else { "Close" }
         .PinCloseAll => if spanish { "Cerrar todas las fijadas" } else { "Close All Pinned" }
         .EmptyPast | .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts => ""
-        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .Pause | .Cancel | .Finish | .Voice | .Sleep | .FilmEnded | .Dropped => ""
+        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds | .Pause | .Cancel | .Finish | .Voice | .Sleep | .FilmEnded | .Dropped => ""
     }
 }

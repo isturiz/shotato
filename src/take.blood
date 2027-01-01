@@ -9,12 +9,12 @@ pub enum TakeWish { Going, Open, Find, Copy, Close }
 pub struct TakeSheet { pub area: Rect, pub picture: Rect, pub close: Rect, pub buttons: Vec<(TakeWish, Rect)> }
 
 priv const TAKE: Size = Size { w: 280.0, h: 252.0 }
-/// A line more, to say why it ended.
-priv const NOTE: f64 = 20.0
+/// A line more, to say why it ended or what went wrong.
+priv const NOTE: f64 = 18.0
 
 /// The panel goes in the lower right corner of the room that macOS leaves for windows.
-pub fn take_sheet(room: Rect, has_note: bool) -> TakeSheet {
-    let h = if has_note { TAKE.h + NOTE } else { TAKE.h }
+pub fn take_sheet(room: Rect, notes: u64) -> TakeSheet {
+    let h = TAKE.h + notes.to_f64() * NOTE
     let area = Rect { x: room.right() - TAKE.w - 16.0, y: room.bottom() - h - 16.0, w: TAKE.w, h }.keep_in(room)
     let picture = Rect { x: area.x + 12.0, y: area.y + 12.0, w: area.w - 24.0, h: 144.0 }
     let w = (picture.w - 16.0) / 3.0
@@ -37,14 +37,16 @@ pub struct Take {
     bytes: u64
     /// A frame of the movie.
     priv picture: Obj
-    pub note: Option<str>
+    pub notes: Vec<str>
+    /// How much of its sounds is joined, of 100. Meanwhile the file is about to change, so it can't be used.
+    priv joined: Option<u64> = .None
     pub sheet: TakeSheet
     priv display: Display
     pub window: Obj
     pub layer: Obj
     /// Where the mouse was pressed.
     priv pressed: Option<Point> = .None
-    /// When it goes away. One with a note stays until it's closed.
+    /// When it goes away. One with something to say stays until it's closed.
     pub until: Option<u64>
     priv spanish: bool
 }
@@ -53,17 +55,25 @@ pub struct Take {
 priv const STAYS: u64 = 20_000_000_000
 
 /// A file that is played. `None` when macOS can't play it.
-pub fn Take.open(cls: Obj, display: Display, path: str, note: Option<str>, spanish: bool) -> Option<Take> needs { Everything, std.Unsafe } {
+pub fn Take.open(cls: Obj, display: Display, path: str, move notes: Vec<str>, spanish: bool) -> Option<Take> needs { Everything, std.Unsafe } {
     let .Some((length, picture)) = look_into(path) else { return .None }
-    let sheet = take_sheet(display.room(), note.is_some())
+    let sheet = take_sheet(display.room(), notes.len())
     let window = float(cls, sheet.area)
     Desk.set_moves(window, true)
     let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
     Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: sheet.area.w, h: sheet.area.h })
-    let until: Option<u64> = if note.is_some() { .None } else { .Some(std.perf.now_ns() + STAYS) }
-    let t = Take { path: path.clone(), length, bytes: file_size(path), picture, note: note.clone(), sheet, display, window, layer, until, spanish }
+    let until: Option<u64> = if notes.is_empty() { .Some(std.perf.now_ns() + STAYS) } else { .None }
+    let t = Take { path: path.clone(), length, bytes: file_size(path), picture, notes, sheet, display, window, layer, until, spanish }
     t.draw()
     .Some(t)
+}
+
+/// Shows how much of its sounds is joined, in the place of the buttons.
+pub fn Take.join(mut t: Take, percent: u64) needs { Mac, Desk, std.Unsafe } {
+    if t.joined == .Some(percent) { return }
+    t.joined = .Some(percent)
+    t.until = .None
+    t.draw()
 }
 
 pub fn Take.show(t: Take) needs { Desk } { Desk.show_quietly(t.window) }
@@ -107,10 +117,18 @@ priv fn Take.draw(t: Take) needs { Mac, Desk, std.Unsafe } {
     // To the nearest second.
     c.text("${length_text(t.length + TICK / 2)}  ·  ${size_text(t.bytes)}", Point { x: place.x, y }, digits_ink(13.0, 0.3, WHITE))
     c.text(std.path.file_name(t.path) ?? "", Point { x: place.x, y: y + 18.0 }, digits_ink(11.0, 0.0, quiet))
-    if t.note is .Some(why) { c.text(why, Point { x: place.x, y: y + 36.0 }, ink(11.0, 0.0, PAINTS[1])) }
-    for (wish, button) in t.sheet.buttons {
-        c.fill(button, 7.0, WHITE, 0.12)
-        c.centered(wish.name(t.spanish), button, ink(12.0, 0.23, WHITE))
+    for i in 0..t.notes.len() { c.text(t.notes[i], Point { x: place.x, y: y + 36.0 + i.to_f64() * NOTE }, ink(11.0, 0.0, PAINTS[1])) }
+    if t.joined is .Some(percent) {
+        let first = t.sheet.buttons[0].1
+        let line = Rect { x: place.x, y: first.bottom() - 6.0, w: place.w, h: 4.0 }
+        c.text(if t.spanish { "Juntando los sonidos…" } else { "Joining the sounds…" }, Point { x: place.x, y: first.y }, ink(12.0, 0.0, WHITE))
+        c.fill(line, 2.0, WHITE, 0.15)
+        c.fill(Rect { w: std.num.max(line.w * percent.to_f64() / 100.0, 4.0), ..line }, 2.0, PAINTS[0], 1.0)
+    } else {
+        for (wish, button) in t.sheet.buttons {
+            c.fill(button, 7.0, WHITE, 0.12)
+            c.centered(wish.name(t.spanish), button, ink(12.0, 0.23, WHITE))
+        }
     }
     let .Some(picture) = c.picture() else { return }
     defer Mac.release_cf(picture)
@@ -126,6 +144,8 @@ pub fn Take.hear(mut t: Take, event: Obj, source: Obj) -> Option<TakeWish> needs
     let kind = Desk.kind(event)
     let at = Desk.place(event)
     let p = Point { x: t.sheet.area.x + at.x, y: t.sheet.area.bottom() - at.y }
+    // Only to close it, while its file is about to change.
+    if t.joined.is_some() && t.sheet.at(p) != .Close { return if kind == LEFT_DOWN { .Some(.Going) } else { .None } }
     if kind == LEFT_DOWN {
         t.pressed = .Some(p)
         return .Some(.Going)

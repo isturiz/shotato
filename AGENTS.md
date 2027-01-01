@@ -10,7 +10,11 @@ through `extern service`s.
   check` without `src`, or `blood lint src`, complains about 7 functions of the `objc` package that
   aren't used here, and so does linting some of the files.
 - `blood run shotato.rehearsal.main -- --film` records a window of its own, and nothing else, for what CI can't
-  do: it needs the permission to see the screen. Never record the screen of the user to test.
+  do: it needs the permission to see the screen. Never record the screen of the user to test: `roll` in the
+  rehearsal is the only way to record there, and refuses anything but the window of the test.
+- Frames and sounds for tests are invented in `band.blood`, and need neither a screen nor a microphone.
+- What is being tried is in Labs, in the settings, and is off at first. Its settings have the names that
+  they'll keep, without «labs», so that a feature that stays only moves to another place.
 - `blood run shotato.probe.main -- FILE.png` draws a made-up capture, to see changes in how it looks.
 - The version of Shotato is written only in `package.blood`. It's an early alpha, so it stays in 0.1: each
   change to the app raises the last number, 0.1.1, 0.1.2 and so on. Another minor version is up to the user.

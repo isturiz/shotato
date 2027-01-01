@@ -1,0 +1,260 @@
+/// Invented frames and sounds, for films that see and hear nothing of this Mac. Each half second there is a flash, and with it a tone of the Mac and another of the microphone.
+namespace shotato.rehearsal
+
+@derive(Copy) @repr(C)
+struct When { value: i64, scale: i32, flags: u32, epoch: i64 }
+
+@repr(C)
+struct Times {
+    length: i64, length_scale: i32, length_flags: u32, length_epoch: i64
+    shown: i64, shown_scale: i32, shown_flags: u32, shown_epoch: i64
+    decoded: i64, decoded_scale: i32, decoded_flags: u32, decoded_epoch: i64
+}
+
+@target(os: "macos")
+extern service Band {
+    fn new_image(a: u64, w: u64, h: u64, kind: u32, how: u64, mut out: u64) -> i32 = "CVPixelBufferCreate"
+    fn hold(image: u64, how: u64) -> i32 = "CVPixelBufferLockBaseAddress"
+    fn let_go(image: u64, how: u64) -> i32 = "CVPixelBufferUnlockBaseAddress"
+    fn pixels(image: u64) -> u64 = "CVPixelBufferGetBaseAddress"
+    fn size(image: u64) -> u64 = "CVPixelBufferGetDataSize"
+    fn paint(pixels: u64, color: i32, n: u64) -> u64 = "memset"
+    fn about_image(a: u64, image: u64, mut out: u64) -> i32 = "CMVideoFormatDescriptionCreateForImageBuffer"
+    fn frame(a: u64, image: u64, about: u64, when: Times, mut out: u64) -> i32 = "CMSampleBufferCreateReadyWithImageBuffer"
+    fn about_sound(a: u64, kind: shotato.SoundKind, n: u64, layout: u64, m: u64, cookie: u64, more: u64, mut out: u64) -> i32 = "CMAudioFormatDescriptionCreate"
+    fn new_block(a: u64, memory: u64, n: u64, b: u64, c: u64, from: u64, long: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
+    fn fill(@ptr from: [f32], block: u64, at: u64, n: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    fn sound(a: u64, block: u64, about: u64, count: i64, move at: When, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
+    @objc("stream:didOutputSampleBuffer:ofType:") fn give(teller: shotato.Obj, stream: shotato.Obj, sample: u64, kind: i64)
+    fn drop(o: u64) = "CFRelease"
+    fn host_now(clock: u32) -> u64 = "clock_gettime_nsec_np"
+    fn sleep(us: u32) -> i32 = "usleep"
+}
+
+const TICK: i64 = 20_000_000
+/// The microphone isn't in step with the Mac.
+const LATE: i64 = 7_000_000
+
+/// How loud the tones are, of 1, and how high.
+@derive(Copy)
+struct Tune { mac: f32, voice: f32, mac_pitch: f64 = 440.0, voice_pitch: f64 = 1000.0 }
+
+/// Whether there is a flash and its tones, this long after the start.
+fn sounds_at(ns: i64) -> bool { ns >= 0 && ns % 500_000_000 < 100_000_000 }
+
+/// Plays from one tick to another, as fast as it would in life, and gives all of it to a film.
+fn play(f: shotato.Film, start: i64, ticks: (i64, i64), tune: Tune) needs { Band } {
+    for n in ticks.0..ticks.1 {
+        let at = n * TICK
+        // What a tick has is known when it's over.
+        let now = Band.host_now(8).to_i64()
+        if start + at + TICK > now { let _ = Band.sleep(((start + at + TICK - now) / 1000).to_u32()) }
+        if n % 2 == 0 { give_frame(f, start + at, if sounds_at(at) { 255 } else { 40 }) }
+        give_sound(f, start, at, 1, 2, tune.mac, tune.mac_pitch)
+        give_sound(f, start, at + LATE, 2, 1, tune.voice, tune.voice_pitch)
+    }
+}
+
+fn give(f: shotato.Film, sample: u64, kind: i64) needs { Band } {
+    Band.give(f.teller, f.teller, sample, kind)
+    Band.drop(sample)
+}
+
+fn give_frame(f: shotato.Film, at: i64, light: i32) needs { Band } {
+    let image: u64 = 0
+    // 'BGRA'
+    if Band.new_image(0, 320, 200, 0x42475241, 0, mut image) != 0 { return }
+    defer Band.drop(image)
+    let _ = Band.hold(image, 0)
+    let _ = Band.paint(Band.pixels(image), light, Band.size(image))
+    let _ = Band.let_go(image, 0)
+    let about: u64 = 0
+    if Band.about_image(0, image, mut about) != 0 { return }
+    defer Band.drop(about)
+    let sample: u64 = 0
+    let when = Times { length: 0, length_scale: 0, length_flags: 0, length_epoch: 0, shown: at, shown_scale: 1_000_000_000, shown_flags: 1, shown_epoch: 0, decoded: 0, decoded_scale: 0, decoded_flags: 0, decoded_epoch: 0 }
+    if Band.frame(0, image, about, when, mut sample) == 0 { give(f, sample, 0) }
+}
+
+/// A tick of a tone: loud in the flashes, and hardly heard between them.
+fn give_sound(f: shotato.Film, start: i64, at: i64, kind: i64, channels: u32, loud: f32, pitch: f64) needs { Band } {
+    let wave: Vec<f32> = []
+    for i in 0i64..960 {
+        let here = at + i * 1_000_000_000 / 48000
+        let one = (here.to_f64() / 1.0e9 * pitch * 6.283185307179586).sin().to_f32() * (if sounds_at(here) { loud } else { 0.01 })
+        wave.push(one)
+    }
+    // As macOS gives them: each channel apart, one after the other.
+    for _ in 1..channels { for i in 0u64..960 { wave.push(wave[i]) } }
+    let about: u64 = 0
+    // 'lpcm', as native numbers with a fraction, packed.
+    let looks = shotato.SoundKind { rate: 48000.0, id: 0x6c70636d, flags: 1 | 8 | shotato.APART, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels, bits: 32, none: 0 }
+    if Band.about_sound(0, looks, 0, 0, 0, 0, 0, mut about) != 0 { return }
+    defer Band.drop(about)
+    let block: u64 = 0
+    let n = wave.len() * 4
+    if Band.new_block(0, 0, n, 0, 0, 0, n, 1, mut block) != 0 { return }
+    defer Band.drop(block)
+    let sample: u64 = 0
+    if Band.fill(wave, block, 0, n) == 0 && Band.sound(0, block, about, 960, When { value: start + at, scale: 1_000_000_000, flags: 1, epoch: 0 }, 0, mut sample) == 0 { give(f, sample, kind) }
+}
+
+/// The ticks between which it's recorded. There is a pause after each.
+const ROUNDS: [(i64, i64); 5] = [(0, 105), (143, 160), (171, 190), (203, 215), (224, 325)]
+
+/// A recording of the band for about five seconds, with four pauses, and a copy of what there was on the disk just before the end. Gives when the pauses were, in nanoseconds since the start.
+fn perform(cls: shotato.Obj, path: str, cut: str, tune: Tune) -> Option<Vec<(i64, i64)>> needs { Rehearsing, std.Unsafe, std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(f) = shotato.Film.load(cls, (320, 200), path, shotato.Recipe { sound: true, voice: true, ..shotato.FIRST_RECIPE }) else { return .None }
+    let start = Band.host_now(8).to_i64()
+    let pauses: Vec<(i64, i64)> = []
+    for i in 0..ROUNDS.len() {
+        play(f, start, ROUNDS[i], tune)
+        if i + 1 == ROUNDS.len() { break }
+        // Not at the end of a sound.
+        let _ = Band.sleep(6000)
+        let from = Band.host_now(8).to_i64() - start
+        f.turn(true)
+        play(f, start, (ROUNDS[i].1, ROUNDS[i + 1].0), tune)
+        let to = Band.host_now(8).to_i64() - start
+        f.turn(false)
+        pauses.push((from, to))
+    }
+    std.sys.Fs.write(cut, std.sys.Fs.read(path)?)?
+    if f.stop() { .Some(move pauses) } else { .None }
+}
+
+/// The longest time in milliseconds between a tone in the movie and when it should be there. `None` when one is missing.
+fn worst_step(all: Vec<f32>, pauses: Vec<(i64, i64)>) -> Option<i64> {
+    let loud = loudest_of(all) / 2.0
+    let worst = 0i64
+    for (first, last) in ROUNDS { for tick in first..last {
+        // Those that begin while it's recorded, and go on for a while.
+        if tick * TICK % 500_000_000 != 0 || tick == 0 || tick + 3 > last { continue }
+        let away = 0i64
+        for (from, to) in pauses { if from < tick * TICK { away += to - from } }
+        let due = (tick * TICK - away) / 1_000_000
+        let found: Option<i64> = .None
+        for ms in due - 45..due + 45 { if found.is_none() && all[ms.to_u64()] > loud { found = .Some(ms - due) } }
+        let .Some(off) = found else { return .None }
+        worst = std.num.max(worst, off.abs())
+    } }
+    .Some(worst)
+}
+
+/// How loud a movie is in each of its milliseconds, with all its sounds together.
+fn loudness(path: str) -> Vec<f32> needs { Rehearsing, std.Unsafe } {
+    let out: Vec<f32> = []
+    // The loudest of this millisecond, and the bytes that it still misses: 48 pairs of 4 bytes are one.
+    let now: f32 = 0.0
+    let left = 384u64
+    let movie = shotato.Films.movie(shotato.Films.movie_class(), shotato.Desk.file_url(shotato.Desk.url_class(), shotato.ns(path)), .None)
+    let .Some((reader, joiner, _)) = shotato.read_movie(movie, 1.0, false) else { return out }
+    while shotato.Mixer.next(joiner) is .Some(sample) {
+        defer shotato.Mac.release_cf(sample)
+        let .Some(data) = shotato.Mixer.data_of(sample) else { continue }
+        let here: u64 = 0
+        let all: u64 = 0
+        let place: u64 = 0
+        if shotato.Mixer.look_at(data, 0, mut here, mut all, mut place) != 0 || here != all { continue }
+        let from = 0u64
+        while from < here {
+            let bytes = std.num.min(left, here - from)
+            let one: f32 = 0.0
+            shotato.Mixer.loudest(place + from, 1, mut one, bytes / 4)
+            now = std.num.max(now, one)
+            from += bytes
+            left -= bytes
+            if left == 0 { out.push(now); now = 0.0; left = 384 }
+        }
+    }
+    for o in [joiner, reader] { shotato.Desk.release(o) }
+    out
+}
+
+/// By how many milliseconds the second is behind the first.
+fn behind(a: Vec<f32>, b: Vec<f32>) -> i64 {
+    let most = 0.0f32
+    for x in a { most = std.num.max(most, x) }
+    let own = 0.0f32
+    for x in b { own = std.num.max(own, x) }
+    let best = 99i64
+    let least = std.f64.INFINITY
+    for by in -60i64..=60 {
+        let far = 0.0f64
+        for i in 100i64..a.len().to_i64() - 100 {
+            let other = if i + by < b.len().to_i64() { b[(i + by).to_u64()] } else { 0.0 }
+            far += (a[i.to_u64()] / most - other / own).abs().to_f64()
+        }
+        if far < least { least = far; best = by }
+    }
+    best
+}
+
+/// Joins the sounds of a movie as the main loop does, and gives how it ended, with the longest turn and the whole time in milliseconds.
+fn join(path: str) -> (shotato.MixStep, u64, u64) needs { Rehearsing, std.Unsafe } {
+    let start = std.perf.now_ns()
+    let .Some(m) = shotato.Mix.open(path, false) else { return (.Failed, 0, 0) }
+    let longest = 0u64
+    let step = shotato.MixStep.Going
+    while step == .Going || step == .Waiting {
+        let pool = shotato.Mac.pool_push()
+        let now = std.perf.now_ns()
+        step = m.work(now + 8_000_000)
+        longest = std.num.max(longest, std.perf.now_ns() - now)
+        if step == .Waiting { let _ = Band.sleep(4000) }
+        shotato.Mac.pool_pop(pool)
+    }
+    m.end()
+    (step, longest / 1_000_000, (std.perf.now_ns() - start) / 1_000_000)
+}
+
+/// Records the band, and puts its two sounds in one track.
+fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+    let cls = shotato.make_teller_class()
+    let path = "$folder/band.mp4"
+    let cut = "$folder/cut.mp4"
+    let .Some(pauses) = perform(cls, path, cut, Tune { mac: 0.9, voice: 0.9 })? else { return expect(false, "a film takes frames and two sounds") }
+    let wrong = expect(shotato.has_two_sounds(path), "each sound of a recording has a track of its own")
+    std.sys.Fs.write("$folder/band-first.mp4", std.sys.Fs.read(path)?)?
+    let before = loudness(path)
+    let step = worst_step(before, pauses) ?? 99
+    wrong += expect(step <= 15, "after four pauses, the sounds are at most $step ms from where they belong")
+    let size = shotato.file_size(path)
+
+    let (done, longest, whole) = join(path)
+    std.sys.Stdio.eprintln("      joined in $whole ms, at most $longest ms in a turn")
+    wrong += expect(done == .Done && !shotato.has_two_sounds(path), "the sounds are put in one track")
+    let old = "$folder/band (two tracks).mp4"
+    wrong += expect(shotato.file_size(old) == size && shotato.has_two_sounds(old), "the one with two tracks is still there, with another name")
+    let after = loudness(path)
+    let late = behind(before, after)
+    wrong += expect(late.abs() <= 1, "the sounds are where they were ($late ms)")
+    let (loud, now) = (loudest_of(before), loudest_of(after))
+    wrong += expect(loud > 1.5 && now > 0.8 && now < 1.0, "they would be cut off at the top ($loud), and aren't ($now)")
+
+    wrong += expect(shotato.has_two_sounds(cut) && join(cut).0 == .Done && !shotato.has_two_sounds(cut), "also those of a recording that was cut")
+
+    // Somebody moves the recording meanwhile.
+    let first = "$folder/band-first.mp4"
+    let .Some(m) = shotato.Mix.open(first, false) else { return wrong + expect(false, "a mix starts") }
+    let _ = m.work(std.perf.now_ns() + 1_000_000)
+    std.sys.Fs.rename(first, "$folder/moved.mp4")?
+    let gone = shotato.MixStep.Going
+    while gone == .Going || gone == .Waiting {
+        gone = m.work(std.perf.now_ns() + 8_000_000)
+        if gone == .Waiting { let _ = Band.sleep(4000) }
+    }
+    m.end()
+    wrong += expect(gone == .Failed && shotato.file_size("$folder/moved.mp4") == size && shotato.has_two_sounds("$folder/moved.mp4") && shotato.file_size(first) == 0, "a recording that is moved meanwhile isn't touched, and no other takes its place")
+
+    let .Some(left) = shotato.Mix.open("$folder/moved.mp4", false) else { return wrong + expect(false, "a mix starts") }
+    let _ = left.work(std.perf.now_ns() + 1_000_000)
+    left.end()
+    wrong + expect(shotato.file_size("$folder/moved.mp4") == size, "nor one whose mix is left in the middle")
+}
+
+fn loudest_of(all: Vec<f32>) -> f32 {
+    let most = 0.0f32
+    for x in all { most = std.num.max(most, x) }
+    most
+}

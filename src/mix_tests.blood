@@ -1,0 +1,14 @@
+namespace shotato
+
+test "sounds are turned down only when together they would be cut off" {
+    for quiet in [0.0f64, 0.3, 0.89] { assert joint_volume(quiet) == 1.0 }
+    for loud in [0.95f64, 1.0, 1.4, 2.0] {
+        let volume = joint_volume(loud)
+        assert volume < 1.0 && (volume * loud - 0.89).abs() < 0.000001
+    }
+}
+
+test "the recording with two tracks says so in its name" {
+    assert two_tracks_name("/a/Shotato 2026-12-28 09.30.00.000.mp4", false) == "Shotato 2026-12-28 09.30.00.000 (two tracks).mp4"
+    assert two_tracks_name("/a/b.c/Ñandú.mp4", true) == "Ñandú (dos pistas).mp4"
+}

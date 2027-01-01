@@ -320,7 +320,8 @@ pub struct Recipe {
 
 @derive(Copy)
 pub struct Film {
-    priv stream: Obj
+    /// What macOS records. `None` for a film that only takes the samples that it's given.
+    priv stream: Option<Obj>
     pub teller: Obj
     priv queue: Obj
     /// What keeps the Mac awake.
@@ -336,19 +337,25 @@ priv fn Film.input(writer: Obj, kind: str, how: Obj) -> Obj needs { Mac, Desk, F
     i
 }
 
-priv fn sound_input(writer: Obj) -> u64 needs { Mac, Desk, Films } {
+/// How a sound is written.
+priv fn sound_settings() -> Obj needs { Mac, Films } {
     let how = Mac.dictionary(Mac.dictionary_class())
     // 'aac '
     setting(how, "AVFormatIDKey", 0x61616320)
     setting(how, "AVSampleRateKey", 48000)
     setting(how, "AVNumberOfChannelsKey", 2)
     setting(how, "AVEncoderBitRateKey", 160000)
-    Film.input(writer, "soun", how).raw
+    how
 }
+
+priv fn sound_input(writer: Obj) -> u64 needs { Mac, Desk, Films } { Film.input(writer, "soun", sound_settings()).raw }
+
+/// A new MP4 file, without anything in it yet. Whoever asks releases it.
+priv fn new_writer(path: str) -> Option<Obj> needs { Mac, Desk, Films } { Films.init_writer(Desk.alloc(Films.writer_class()), Desk.file_url(Desk.url_class(), ns(path)), ns("public.mpeg-4"), 0) }
 
 /// The file, ready to be written. `None` when it can't be: there is no such folder, or no room.
 priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tape> needs { Mac, Screens, Desk, Films } {
-    let .Some(writer) = Films.init_writer(Desk.alloc(Films.writer_class()), Desk.file_url(Desk.url_class(), ns(path)), ns("public.mpeg-4"), 0) else { return .None }
+    let .Some(writer) = new_writer(path) else { return .None }
     Films.set_pieces(writer, moment(PIECE))
     let how = Mac.dictionary(Mac.dictionary_class())
     Mac.put(how, ns("avc1"), ns("AVVideoCodecKey"))
@@ -388,6 +395,15 @@ pub fn Film.start(cls: Obj, display: Display, part: Rect, path: str, recipe: Rec
     Film.roll(cls, camera, part.offset(-display.area.x, -display.area.y), film_size(part, display.scale), path, recipe)
 }
 
+/// Opens the file of a film, which then takes the samples that its teller is given.
+pub fn Film.load(cls: Obj, size: (u64, u64), path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
+    let .Some(tape) = open_writer(path, size, recipe) else { return .None }
+    // More than a tape takes.
+    let teller = Films.new_teller(cls, 256)
+    Films.tape_of(teller).write(tape)
+    .Some(Film { stream: .None, teller, queue: Films.new_queue(c"shotato.film", 0), awake: .None })
+}
+
 /// Starts to record what a camera sees in a part of its display.
 pub fn Film.roll(cls: Obj, camera: Camera, part: Rect, size: (u64, u64), path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
     Films.take_menu_bar(camera.filter, recipe.menu_bar)
@@ -402,35 +418,30 @@ pub fn Film.roll(cls: Obj, camera: Camera, part: Rect, size: (u64, u64), path: s
     Films.leave_own_sound(how, true)
     Films.take_voice(how, recipe.voice)
 
-    let .Some(tape) = open_writer(path, size, recipe) else { return .None }
-    // More than a tape takes.
-    let teller = Films.new_teller(cls, 256)
-    Films.tape_of(teller).write(tape)
-    let queue = Films.new_queue(c"shotato.film", 0)
+    let .Some(f) = Film.load(cls, size, path, recipe) else { return .None }
+    let teller = f.teller
+    let queue = f.queue
     let stream = Films.init_stream(Screens.alloc(Films.stream_class()), camera.filter, how, teller)
-    let f = Film { stream, teller, queue, awake: .None }
+    f.stream = .Some(stream)
     let given = Films.give(stream, teller, PICTURE, queue, 0) && (!recipe.sound || Films.give(stream, teller, SOUND, queue, 0)) && (!recipe.voice || Films.give(stream, teller, VOICE, queue, 0))
     let started = given && succeeds() { done => Films.start(stream, done) }
     if started {
-        f.keep_awake()
+        f.awake = .Some(stay_awake("Recording the screen"))
         return .Some(f)
     }
     let _ = f.stop()
     .None
 }
 
-/// While the screen stands still, nobody touches the Mac, and it would fall asleep.
-priv fn Film.keep_awake(mut f: Film) needs { Mac, Desk, Films } {
-    // The work of a user, that lets neither the Mac nor its displays sleep by themselves.
-    f.awake = .Some(Desk.retain(Films.stay_awake(Films.process(Films.process_class()), 0xffffff | (1 << 40), ns("Recording the screen"))))
+/// Keeps the Mac from falling asleep by itself, as nobody may touch it for long. It lasts until `let_sleep`.
+priv fn stay_awake(why: str) -> Obj needs { Mac, Desk, Films } {
+    // The work of a user, that lets neither the Mac nor its displays sleep, nor slows this app down.
+    Desk.retain(Films.stay_awake(Films.process(Films.process_class()), 0xffffff | (1 << 40), ns(why)))
 }
 
-priv fn Film.let_sleep(mut f: Film) needs { Desk, Films } {
-    if f.awake is .Some(a) {
-        Films.may_sleep(Films.process(Films.process_class()), a)
-        Desk.release(a)
-    }
-    f.awake = .None
+priv fn let_sleep(a: Obj) needs { Desk, Films } {
+    Films.may_sleep(Films.process(Films.process_class()), a)
+    Desk.release(a)
 }
 
 /// To be called each second: shows the last frame again when nothing moves. Gives the error of macOS when the film has ended.
@@ -445,7 +456,8 @@ pub fn Film.tick(f: Film) -> Option<i64> needs { Everything, std.Unsafe } {
 
 /// Stops to write, or goes on. The movie has no gap there.
 pub fn Film.turn(mut f: Film, paused: bool) needs { Everything, std.Unsafe } {
-    if paused { f.let_sleep() } else { f.keep_awake() }
+    if f.awake is .Some(a) { let_sleep(a) }
+    f.awake = if paused { .None } else { .Some(stay_awake("Recording the screen")) }
     with_tape(f.teller) { t =>
         let now = host_now()
         if t.ended == 0 && paused { t.paused = now }
@@ -459,18 +471,17 @@ pub fn Film.turn(mut f: Film, paused: bool) needs { Everything, std.Unsafe } {
 }
 
 /// Ends the movie and closes its file, which can take a moment. Says whether there is anything in it.
-pub fn Film.stop(mut f: Film) -> bool needs { Everything, std.Unsafe } {
-    let stream = f.stream
+pub fn Film.stop(f: Film) -> bool needs { Everything, std.Unsafe } {
     // It doesn't matter if macOS has stopped it before.
-    let _ = succeeds() { done => Films.stop(stream, done) }
+    if f.stream is .Some(stream) { let _ = succeeds() { done => Films.stop(stream, done) } }
     with_tape(f.teller) { t => t.close() }
     // Nobody else touches it now.
     let t = Films.tape_of(f.teller).read()
     let writer = held(t.writer)
     if Films.status(writer) == WRITING { ends() { done => Films.finish(writer, done) } }
-    f.let_sleep()
+    if f.awake is .Some(a) { let_sleep(a) }
     t.release()
-    Desk.release(f.stream)
+    if f.stream is .Some(stream) { Desk.release(stream) }
     Desk.release(f.teller)
     Desk.release(f.queue)
     t.began != 0
