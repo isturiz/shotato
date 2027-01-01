@@ -113,12 +113,14 @@ fn perform(cls: shotato.Obj, path: str, cut: str, tune: Tune) -> Option<Vec<(i64
         if i + 1 == ROUNDS.len() { break }
         // Not at the end of a sound.
         let _ = Band.sleep(6000)
-        let from = Band.host_now(8).to_i64() - start
         f.turn(true)
         play(f, start, (ROUNDS[i].1, ROUNDS[i + 1].0), tune)
-        let to = Band.host_now(8).to_i64() - start
         f.turn(false)
-        pauses.push((from, to))
+        // As the film saw it: a slow Mac may take a while to get there.
+        let t = shotato.Films.tape_of(f.teller).read()
+        let before = 0i64
+        for (from, to) in pauses { before += to - from }
+        pauses.push((t.resumed - start - (t.away - before), t.resumed - start))
     }
     std.sys.Fs.write(cut, std.sys.Fs.read(path)?)?
     if f.stop() { .Some(move pauses) } else { .None }
@@ -223,10 +225,11 @@ fn join(path: str) -> Joined needs { Rehearsing, std.Unsafe } {
     Joined { step, longest: longest / 1_000_000, whole: (std.perf.now_ns() - start) / 1_000_000, voice: m.balance.voice, mac }
 }
 
-/// A voice of macOS that speaks to a file, without being heard. `None` when there is none.
-fn speak(folder: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
-    let path = "$folder/voice.wav"
+/// A voice of macOS that speaks to a file, without being heard: the one with this name, or that of the user. `None` when there is none.
+fn speak(folder: str, name: str) -> Option<str> needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/voice$name.wav"
     let cmd = std.sys.command("/usr/bin/say")
+    if !name.is_empty() { for a in ["-v", name.clone()] { std.sys.arg(mut cmd, a) } }
     for a in ["-o", path.clone(), "--file-format=WAVE", "--data-format=LEF32@48000", "First open the settings and choose the folder for your recordings. Then press the shortcut, and wait until the count ends."] { std.sys.arg(mut cmd, a) }
     let _ = std.sys.Process.run_status(cmd)?
     if std.sys.Fs.exists(path)? { .Some(move path) } else { .None }
@@ -302,14 +305,18 @@ fn sounds(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std
     left.end()
     wrong += expect(shotato.file_size("$folder/moved.mp4") == size, "nor one whose mix is left in the middle")
 
-    let .Some(voice) = speak(folder)? else {
-        std.sys.Stdio.eprintln("      no voice of macOS speaks here, so none is brought up")
-        return wrong
+    // Kathy and the like hardly pause, and are still speaking when the recording ends.
+    for name in ["", "Kathy", "Fred"] {
+        let .Some(voice) = speak(folder, name)? else {
+            std.sys.Stdio.eprintln("      macOS has no voice $name here")
+            continue
+        }
+        let low = "$folder/low$name.mp4"
+        let ready = perform_low_voice(cls, voice, low) && shotato.has_two_sounds(low)
+        let heard = join(low)
+        wrong += expect(ready && heard.step == .Done && heard.voice > 2.0 && heard.mac < 0.7, "a low voice is brought up (x${heard.voice}), and the Mac down while it's there (x${heard.mac})")
     }
-    let low = "$folder/low.mp4"
-    wrong += expect(perform_low_voice(cls, voice, low) && shotato.has_two_sounds(low), "somebody speaks lower than the Mac")
-    let heard = join(low)
-    wrong + expect(heard.step == .Done && heard.voice > 2.0 && heard.mac < 0.7, "the voice is brought up (x${heard.voice}), and the Mac down while it's there (x${heard.mac})")
+    wrong
 }
 
 fn loudest_of(all: Vec<f32>) -> f32 {

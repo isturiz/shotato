@@ -50,6 +50,8 @@ priv const TOP: f64 = 0.84
 
 /// With less speech than this there is no voice to care for.
 priv const SPOKEN: u64 = 10
+/// And with less without it, little is known of the room.
+priv const QUIET: u64 = 30
 /// The Mac stays low between two phrases that are nearer than this, instead of going up and down.
 priv const BREATH: u64 = 50
 priv const GOES_DOWN: f64 = 5.0
@@ -64,6 +66,11 @@ pub fn volume_of(decibels: f64) -> f64 { (10.0f64).pow(decibels / 20.0) }
 pub fn speaking(sure: Vec<f32>, tenths: u64) -> Vec<bool> {
     let out = Vec.filled<bool>(tenths, false)
     for i in 0..sure.len() { if sure[i] >= 0.5 { for k in i * 5..std.num.min(i * 5 + 10, tenths) { out[k] = true } } }
+    // What is left after the last whole window goes on as it was, as who speaks there isn't the noise of the room.
+    if tenths >= 10 {
+        let end = (tenths - 10) / 5 * 5 + 10
+        for k in end..tenths { out[k] = out[end - 1] }
+    }
     out
 }
 
@@ -117,13 +124,23 @@ priv fn phrases(speaks: Vec<bool>) -> Vec<(u64, u64)> {
     out
 }
 
+/// How loud a microphone is when nobody speaks.
+priv fn room_of(voice: Vec<Tenth>, speaks: Vec<bool>, level: f64) -> f64 {
+    // Without what has no sound at all, as the pauses of the recording.
+    let all = [loudness_of(v.power.to_f64()) for v in voice if v.power > 0.000000001]
+    let quiet = [loudness_of(voice[i].power.to_f64()) for i in 0..voice.len() if !speaks[i] && voice[i].power > 0.000000001]
+    // When that is short, or about as loud as the voice, some speech went unnoticed in it. Then the gaps between words say it.
+    if quiet.len() >= QUIET && part_below(quiet, 0.5) is .Some(room) && room < level - 6.0 { return room }
+    part_below(all, 0.05) ?? SILENT
+}
+
 /// How much a voice is brought up, in decibels.
 priv fn raise_for(voice: Vec<Tenth>, mac: Vec<Tenth>, speaks: Vec<bool>, level: f64) -> f64 {
     let n = voice.len()
     let other = loudness_where(mac, 0, n) { i => speaks[i] } ?? SILENT
     let wanted = std.num.clamp(other + ABOVE, VOICE_LOW, VOICE_HIGH) - level
     if wanted < SLIGHT { return 0.0 }
-    let room = part_below([loudness_of(voice[i].power.to_f64()) for i in 0..n if !speaks[i]], 0.5) ?? part_below([loudness_of(v.power.to_f64()) for v in voice], 0.05) ?? SILENT
+    let room = room_of(voice, speaks, level)
     // What the Mac always plays, also in its quieter moments, covers some of the room.
     let bed = part_below([loudness_of(m.power.to_f64()) for m in mac], 0.25) ?? SILENT
     let peak = part_below([voice[i].peak.to_f64() for i in 0..n if speaks[i]], 0.95) ?? 1.0

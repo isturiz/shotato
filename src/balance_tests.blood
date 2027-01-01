@@ -105,7 +105,10 @@ test "a thump on the desk neither counts as voice nor is cut off" {
 
 test "speech is where macOS is sure of it" {
     let s = speaking([0.1, 0.9, 0.2, 0.0, 0.6], 27)
+    // The one that begins at 15 is the last whole window, and what is after it goes on like its end.
     for i in 0..27 { assert s[i] == ((i >= 5 && i < 15) || i >= 20) }
+    let last = speaking([0.0, 0.9, 0.0, 0.0], 18)
+    for i in 0..18 { assert last[i] == (i >= 5) }
     assert speaking([], 3) == [false, false, false]
 }
 
@@ -137,4 +140,21 @@ test "what the microphone hears of a video isn't the voice of the user" {
     }
     let own = Balance.of(talk(600, -30.0, 77), mac, Vec.filled<bool>(600, true))
     assert own.voice > 2.0
+}
+
+test "who speaks until the very end is brought up too" {
+    // Somebody talks all the time, and macOS misses the last words, and some before.
+    let voice = talk(300, -36.0, 9)
+    for missed in [4u64, 40] {
+        let speaks = Vec.filled<bool>(300, true)
+        for i in 300 - missed..300 { speaks[i] = false }
+        assert Balance.of(voice, tenths(300, -16.0), speaks).voice > 2.0
+    }
+}
+
+test "the pauses of a recording say nothing of the room" {
+    let (voice, speaks) = voice_of(600, [(100, 400)], -34.0, -45.0)
+    let before = Balance.of(voice, tenths(600, -80.0), speaks)
+    for i in 420..520 { voice[i] = Tenth { power: 0.0, peak: 0.0 } }
+    assert Balance.of(voice, tenths(600, -80.0), speaks) == before
 }
