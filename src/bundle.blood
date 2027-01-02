@@ -81,8 +81,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     std.sys.Stdio.write_out("$app\n")?
     if args.contains("--zip") {
         let zip = "$folder/$NAME-$version.zip"
-        // As the Finder does it, which keeps the signature whole.
-        if !step("/usr/bin/ditto", ["-c", "-k", "--keepParent", app.clone(), zip.clone()])? { return 1 }
+        // Without what this Mac notes about its files. The signature doesn't need it, and `unzip` would leave it as more files in the app.
+        if !step("/usr/bin/ditto", ["-c", "-k", "--norsrc", "--noextattr", "--noacl", "--keepParent", app.clone(), zip.clone()])? { return 1 }
         std.sys.Stdio.write_out("$zip\n")?
     }
     0
