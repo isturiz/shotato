@@ -43,13 +43,19 @@ struct Tune { mac: f32, voice: f32, mac_pitch: f64 = 440.0, voice_pitch: f64 = 1
 /// Whether there is a flash and its tones, this long after the start.
 fn sounds_at(ns: i64) -> bool { ns >= 0 && ns % 500_000_000 < 100_000_000 }
 
+/// Waits until a tick is over. What a slow Mac has missed isn't waited for.
+fn wait_for(start: i64, n: i64) needs { Band } {
+    let now = Band.host_now(8).to_i64()
+    let due = start + (n + 1) * TICK
+    if due > now { let _ = Band.sleep(((due - now) / 1000).to_u32()) }
+}
+
 /// Plays from one tick to another, as fast as it would in life, and gives all of it to a film.
 fn play(f: shotato.Film, start: i64, ticks: (i64, i64), tune: Tune) needs { Band } {
     for n in ticks.0..ticks.1 {
         let at = n * TICK
         // What a tick has is known when it's over.
-        let now = Band.host_now(8).to_i64()
-        if start + at + TICK > now { let _ = Band.sleep(((start + at + TICK - now) / 1000).to_u32()) }
+        wait_for(start, n)
         if n % 2 == 0 { give_frame(f, start + at, if sounds_at(at) { 255 } else { 40 }) }
         give_sound(f, start, at, 1, 2, tune.mac, tune.mac_pitch)
         give_sound(f, start, at + LATE, 2, 1, tune.voice, tune.voice_pitch)
@@ -429,7 +435,7 @@ fn beginning(cls: shotato.Obj, folder: str) -> u64 needs { Rehearsing, std.Unsaf
     let first = Band.host_now(8).to_i64()
     for n in 0i64..50 {
         if n < 25 { give_frame(calm, Band.host_now(8).to_i64(), 40) }
-        let _ = Band.sleep(20000)
+        wait_for(first, n)
         give_sound(calm, first, n * TICK, 1, 2, 0.5, 440.0)
         give_sound(calm, first, n * TICK, 2, 1, 0.3, 1000.0)
     }
@@ -444,7 +450,7 @@ fn beginning(cls: shotato.Obj, folder: str) -> u64 needs { Rehearsing, std.Unsaf
     for n in 0i64..150 {
         give_frame(mixed, begun + n * TICK, 40)
         if n < 50 { give_voice(mixed, begun + n * TICK, 48000, 1) } else if n < 100 { give_voice(mixed, begun + n * TICK, 24000, 1) } else { give_voice(mixed, begun + n * TICK, 48000, 4) }
-        let _ = Band.sleep(20000)
+        wait_for(begun, n)
     }
     let _ = mixed.stop()
     let voice = loudness("$folder/mixed.mp4")
@@ -453,9 +459,10 @@ fn beginning(cls: shotato.Obj, folder: str) -> u64 needs { Rehearsing, std.Unsaf
 
     // A microphone that is on and gives nothing.
     let deaf = new_recording(cls, "$folder/deaf.mp4", shotato.Recipe { voice: true, ..shotato.FIRST_RECIPE })
+    let then = Band.host_now(8).to_i64()
     for n in 0i64..260 {
         let .Some(f) = deaf.film else { break }
-        let _ = Band.sleep(20000)
+        wait_for(then, n)
         if n % 2 == 0 { give_frame(f, Band.host_now(8).to_i64(), 40) }
         if n == 10 { let _ = deaf.begin() }
         if n % 50 == 49 { let _ = deaf.step(std.perf.now_ns()) }
