@@ -22,8 +22,8 @@ pub struct Preferences {
 @derive(Copy)
 pub struct Hearer { pub target: Obj, pub action: Selector }
 
-priv const HEIGHT: f64 = 524.0
-/// The settings are at the left, and the shortcuts at the right. What is being tried is below both.
+priv const HEIGHT: f64 = 462.0
+/// The settings are at the left, and the shortcuts at the right.
 priv const COLUMN: f64 = 400.0
 priv const LEFT_EDGE: f64 = 24.0
 priv const RIGHT_EDGE: f64 = LEFT_EDGE + COLUMN + 40.0
@@ -117,6 +117,9 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
         if c == .FilmMenuBar { Desk.set_tip(recipe[i], ns(if spanish { "El tiempo de la grabación, que Shotato muestra en ella, también saldrá en el vídeo." } else { "The time of the recording, which Shotato shows in it, will be in the video too." })) }
     }
 
+    let joins = checkbox(window, h, if spanish { "Juntar la voz y el sonido del Mac en una pista" } else { "Put the voice and the sound of the Mac in one track" }, .JoinSounds, row(398.0))
+    let _ = note(window, if spanish { "Los navegadores solo reproducen la primera, y se oiría solo tu voz." } else { "Browsers play only the first one, so just your voice would be heard." }, Rect { x: LEFT_EDGE + 20.0, y: 420.0, w: COLUMN - 20.0, h: 16.0 })
+
     heading(window, if spanish { "Atajos" } else { "Shortcuts" }, RIGHT_EDGE, 20.0)
     let keys: Vec<Obj> = []
     for i in 0..SHORTCUTS.len() {
@@ -128,13 +131,6 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
     let under = 44.0 + SHORTCUTS.len().to_f64() * ROW + 6.0
     let _ = note(window, if spanish { "Pulsa uno para cambiarlo. ⌫ lo quita y esc lo deja como estaba." } else { "Click one to change it. ⌫ removes it, and esc leaves it as it was." }, Rect { x: RIGHT_EDGE, y: under, w: COLUMN, h: 16.0 })
     let _ = button(window, h, if spanish { "Restaurar atajos" } else { "Restore Shortcuts" }, Command.FirstShortcuts.number(), Rect { x: RIGHT_EDGE, y: under + 24.0, w: 150.0, h: 28.0 })
-
-    // Its settings have the names that they'll keep, so that what stays only moves to another place.
-    let both = RIGHT_EDGE + COLUMN - LEFT_EDGE
-    heading(window, "Labs", LEFT_EDGE, 412.0)
-    let _ = note(window, if spanish { "Experimentos. Están desactivados hasta que los actives, y pueden cambiar o desaparecer." } else { "Experiments. They are off until you turn them on, and may change or go away." }, Rect { x: LEFT_EDGE, y: 433.0, w: both, h: 16.0 })
-    let joins = checkbox(window, h, if spanish { "Juntar en una pista el sonido del Mac y el micrófono" } else { "Put the sound of the Mac and the microphone in one track" }, .JoinSounds, Rect { w: both, ..row(460.0) })
-    let _ = note(window, if spanish { "Para navegadores y apps que solo reproducen una. La voz queda por encima del Mac, y la grabación con dos pistas va a la papelera." } else { "For browsers and apps that play only one of them. The voice ends up above the Mac, and the recording with two tracks goes to the Trash." }, Rect { x: LEFT_EDGE + 20.0, y: 482.0, w: both - 20.0, h: 16.0 })
 
     let p = Preferences { window, login, history, hand, sounds, folder, recipe, joins, keys, spanish }
     p.refresh(s, [])

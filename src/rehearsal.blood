@@ -22,6 +22,9 @@ extern service Stage {
     @objc("bitmapImageRepForCachingDisplayInRect:") fn new_copy(v: shotato.Obj, move area: shotato.Rect) -> shotato.Obj
     @objc("cacheDisplayInRect:toBitmapImageRep:") fn copy_view(v: shotato.Obj, move area: shotato.Rect, to: shotato.Obj)
     @objc("representationUsingType:properties:") fn as_file(r: shotato.Obj, kind: u64, how: shotato.Obj) -> shotato.Obj
+    @objc_class("NSColorSpace") fn colors_class() -> shotato.Obj
+    @objc("sRGBColorSpace") fn srgb(cls: shotato.Obj) -> shotato.Obj
+    @objc("bitmapImageRepByConvertingToColorSpace:renderingIntent:") fn in_colors(r: shotato.Obj, space: shotato.Obj, how: i64) -> Option<shotato.Obj>
     @objc("bounds") fn bounds(v: shotato.Obj) -> shotato.Rect
     @objc_class("NSAppearance") fn look_class() -> shotato.Obj
     @objc("appearanceNamed:") fn look(cls: shotato.Obj, name: shotato.Obj) -> Option<shotato.Obj>
@@ -287,7 +290,9 @@ fn save_view(window: shotato.Obj, path: str) needs { Rehearsing } {
     let view = shotato.Desk.content(window)
     let copy = Stage.new_copy(view, Stage.bounds(view))
     Stage.copy_view(view, Stage.bounds(view), copy)
-    let _ = shotato.Mac.write_data(Stage.as_file(copy, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns(path), true)
+    // Or the picture would have the colors of this display, and what macOS knows of it.
+    let plain = Stage.in_colors(copy, Stage.srgb(Stage.colors_class()), 0) ?? copy
+    let _ = shotato.Mac.write_data(Stage.as_file(plain, 4, shotato.Mac.dictionary(shotato.Mac.dictionary_class())), shotato.ns(path), true)
 }
 
 /// The next command that gets to the main loop, in up to a second.
@@ -365,7 +370,7 @@ fn settings(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.St
     let .Some(store) = shotato.Desk.defaults_of(shotato.Desk.alloc(shotato.Desk.defaults_class()), name) else { return expect(false, "settings can be kept") }
     defer shotato.Desk.release(store)
     defer shotato.Desk.forget_settings(store, name)
-    let wrong = expect(shotato.Settings.load(store) == shotato.Settings.first(), "without settings, those of the start are used")
+    let wrong = expect(shotato.Settings.load(store) == shotato.Settings.first() && shotato.Settings.first().joins_sounds, "without settings, those of the start are used")
     let s = shotato.Settings.first()
     s.assign(.Portion, .Some(shotato.Shortcut { code: 7, flags: shotato.OPTION | shotato.SHIFT, name: "X" }))
     s.assign(.Past, .None)
@@ -374,7 +379,7 @@ fn settings(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.St
     s.remembers_hand = false
     s.plays_sounds = false
     s.recipe = shotato.Recipe { pointer: false, clicks: false, menu_bar: true, sound: true, voice: true, counts: false }
-    s.joins_sounds = true
+    s.joins_sounds = false
     s.save(store)
     wrong += expect(shotato.Settings.load(store) == s, "settings are kept")
     s.hand = shotato.Hand { tool: .Box, paint: 3, cover: 5 }

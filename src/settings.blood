@@ -36,7 +36,7 @@ pub fn first_shortcuts() -> Vec<Option<Shortcut>> {
     [Option.Some(Shortcut { code: k.0, flags: COMMAND | SHIFT | k.2, name: k.1.clone() }) for k in keys]
 }
 
-pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None, recipe: FIRST_RECIPE, joins_sounds: false } }
+pub fn Settings.first() -> Settings { Settings { shortcuts: first_shortcuts(), keeps_history: true, folder: .None, remembers_hand: true, hand: FIRST_HAND, plays_sounds: true, last_area: .None, recipe: FIRST_RECIPE, joins_sounds: true } }
 
 pub const FIRST_RECIPE: Recipe = Recipe { pointer: true, clicks: true, menu_bar: false, sound: false, voice: false, counts: true }
 
