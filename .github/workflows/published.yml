@@ -1,0 +1,53 @@
+# Tries the zip of a release as somebody who downloads it gets it: its sum, its signature, its version, and that it
+# opens on the oldest macOS that it supports. Start it by hand before a release that is still a draft is published.
+name: published
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release, such as v0.1.9
+        required: true
+
+permissions: {}
+
+jobs:
+  try:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    permissions:
+      # Only who can write sees a draft.
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.event.release.tag_name }}
+    steps:
+      - name: Download it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$TAG" --dir release
+          ls -l release
+      - name: Look at it
+        working-directory: release
+        run: |
+          shasum --algorithm 256 --check SHA256SUMS
+          ditto -x -k "Shotato-${TAG#v}.zip" .
+          codesign --verify --strict --verbose=2 Shotato.app
+          [ "$(plutil -extract CFBundleShortVersionString raw Shotato.app/Contents/Info.plist)" = "${TAG#v}" ]
+          [ "$(lipo -archs Shotato.app/Contents/MacOS/Shotato)" = arm64 ]
+          ls Shotato.app/Contents/Resources/Licenses
+      - name: Open it
+        working-directory: release
+        run: |
+          sw_vers
+          open Shotato.app
+          sleep 15
+          pgrep -lx Shotato
+          # It never uses the network.
+          ! lsof -a -i -p "$(pgrep -x Shotato)"

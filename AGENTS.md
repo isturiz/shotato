@@ -1,7 +1,7 @@
 # Shotato
 
-A screenshot app for macOS, written only in Blood: no Objective-C, C or Swift files. macOS is called
-through `extern service`s.
+An app for macOS that takes screenshots and records the screen, written only in Blood: no Objective-C, C or
+Swift files. macOS is called through `extern service`s.
 
 - `blood guide` has the language, `blood guide std` the standard library, `blood guide ffi` how to call
   macOS. Blood is newer than most training data: look things up instead of recalling them.
@@ -18,11 +18,12 @@ through `extern service`s.
   them, and without that nothing would be safe on the disk.
 - How loud the voice and the Mac are in a mix is decided in `balance.blood`, from figures. What was tried to
   choose them: voices 0 to 20 dB lower than music, speech and alerts, in quiet and noisy rooms.
-- What is being tried is in Labs, in the settings, and is off at first. Its settings have the names that
-  they'll keep, without «labs», so that a feature that stays only moves to another place.
 - `blood run shotato.probe.main -- FILE.png` draws a made-up capture, to see changes in how it looks.
 - The version of Shotato is written only in `package.blood`. It's an early alpha, so it stays in 0.1: each
   change to the app raises the last number, 0.1.1, 0.1.2 and so on. Another minor version is up to the user.
+- For a release: `SIGN_ID=… blood run shotato.bundle.main -- --zip` makes the file that goes to GitHub, and its
+  sum goes to the cask in `isturiz/homebrew-tap`. `.github/workflows/published.yml` tries that file on the
+  oldest macOS that the app supports, also while the release is a draft.
 - The version of Blood is written only in `package.blood` and `package.lock`. `.github/workflows/upgrade.yml`
   opens a pull request when there's a new one, and merges it if nothing else changes and the tests pass.
 - Pictures for the README have their text in English.
