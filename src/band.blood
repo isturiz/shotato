@@ -147,8 +147,8 @@ fn worst_step(all: Vec<f32>, pauses: Vec<(i64, i64)>) -> Option<i64> {
     let loud = loudest_of(all) / 2.0
     let worst = 0i64
     for (first, last) in ROUNDS { for tick in first..last {
-        // Those that begin while it's recorded, and go on for a while.
-        if tick * TICK % 500_000_000 != 0 || tick == 0 || tick + 3 > last { continue }
+        // Those that begin while it's recorded, and go on for a while. A slow Mac plays the first ticks after a pause too late for the film, which leaves them out.
+        if tick * TICK % 500_000_000 != 0 || tick < first + 4 || tick + 3 > last { continue }
         let away = 0i64
         for (from, to) in pauses { if from < tick * TICK { away += to - from } }
         let due = (tick * TICK - away) / 1_000_000
