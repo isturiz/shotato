@@ -27,6 +27,9 @@ pub const APART: u32 = 32
 priv struct Tape {
     /// The first one, as it's read alone.
     lock: Signal
+    /// What gives the samples now. An older one that ends says nothing of the film.
+    stream: u64
+    /// 0 while it only sees and hears, and nothing is written yet.
     writer: u64
     picture: u64
     sound: u64
@@ -46,6 +49,14 @@ priv struct Tape {
     /// Until when there is sound of the Mac and of the microphone in the file, without the pauses. 0 before the first one.
     sound_end: i64
     voice_end: i64
+    /// The format of each of both tracks. That of the microphone is known before anything is written, if it has given something.
+    sound_like: u64
+    voice_like: u64
+    /// Not 0 while silence is written in place of the microphone.
+    muted: i64
+    /// The loudest peak of the microphone since it was last asked, or -1 when nothing came, and the loudest that was written. Once it writes, both are only of what is in the file.
+    loud: f32
+    written: f32
     /// Not 0 when nothing more is written: the error of macOS, or 1 when it was wanted.
     ended: i64
 }
@@ -88,6 +99,13 @@ pub extern service Films {
     fn kind_of(format: Obj) -> Option<std.ffi.Ptr<SoundKind>> = "CMAudioFormatDescriptionGetStreamBasicDescription"
     fn new_block(a: u64, memory: u64, n: u64, b: u64, c: u64, from: u64, long: u64, flags: u32, mut out: u64) -> i32 = "CMBlockBufferCreateWithMemoryBlock"
     fn fill(with: i8, block: Obj, at: u64, n: u64) -> i32 = "CMBlockBufferFillDataBytes"
+    fn put_floats(@ptr from: [f32], block: Obj, at: u64, n: u64) -> i32 = "CMBlockBufferReplaceDataBytes"
+    fn get_floats(block: Obj, at: u64, n: u64, @ptr mut to: [f32]) -> i32 = "CMBlockBufferCopyDataBytes"
+    fn get_shorts(block: Obj, at: u64, n: u64, @ptr mut to: [i16]) -> i32 = "CMBlockBufferCopyDataBytes"
+    fn get_wholes(block: Obj, at: u64, n: u64, @ptr mut to: [i32]) -> i32 = "CMBlockBufferCopyDataBytes"
+    fn new_format(a: u64, kind: SoundKind, n: u64, layout: u64, m: u64, cookie: u64, more: u64, mut out: u64) -> i32 = "CMAudioFormatDescriptionCreate"
+    fn sound_in(sample: Obj) -> Option<Obj> = "CMSampleBufferGetDataBuffer"
+    fn frames_in(sample: Obj) -> i64 = "CMSampleBufferGetNumSamples"
     fn new_sound(a: u64, block: Obj, format: Obj, count: i64, move at: Moment, packets: u64, mut out: u64) -> i32 = "CMAudioSampleBufferCreateReadyWithPacketDescriptions"
 
     // The file
@@ -149,6 +167,8 @@ priv const WRITTEN: i64 = 2
 priv const PIECE: i64 = 2_000_000_000
 /// While nothing moves, a frame is written again after this long. Without it, a still screen would leave nothing in the file.
 priv const STILL: i64 = 1_000_000_000
+/// As long as a frame is shown when all moves.
+priv const FRAME: i64 = 16_666_667
 /// A frame that was written again is this much older than now, as a new one may still be on its way.
 priv const BEHIND: i64 = 100_000_000
 
@@ -199,6 +219,20 @@ priv fn Tape.show(mut t: Tape, at: i64) needs { Mac, Screens, Desk, Films } {
 /// Shows the last frame again when nothing has moved for a while.
 priv fn Tape.hold(mut t: Tape, now: i64) needs { Mac, Screens, Desk, Films } { if now - t.away - t.shown > STILL { t.show(now - BEHIND) } }
 
+/// Begins to write, with what is seen now as the first frame.
+priv fn Tape.begin(mut t: Tape, w: Tracks) needs { Mac, Screens, Desk, Films } {
+    t.writer = w.writer
+    t.picture = w.picture
+    t.sound = w.sound
+    t.voice = w.voice
+    if t.sound != 0 { t.sound_like = new_format(48000.0, 2).raw }
+    if t.voice != 0 && t.voice_like == 0 { t.voice_like = new_format(48000.0, 1).raw }
+    if t.last == 0 { return }
+    t.began = host_now()
+    Films.begin_at(held(t.writer), moment(t.began))
+    t.show(t.began)
+}
+
 priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Desk, Films, std.Unsafe } {
     if t.ended != 0 { return }
     let timing = NO_TIMING
@@ -210,6 +244,7 @@ priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Des
         // Also during a pause, as what comes after it begins with what is seen then.
         if t.last != 0 { Mac.release_cf(held(t.last)) }
         t.last = Mac.retain_cf(sample).raw
+        if t.writer == 0 { return }
         if t.began == 0 {
             Films.begin_at(held(t.writer), moment(at))
             t.began = at
@@ -217,10 +252,38 @@ priv fn Tape.take(mut t: Tape, sample: Obj, kind: i64) needs { Mac, Screens, Des
         t.show(at)
         return
     }
+    if kind == VOICE && t.writer == 0 {
+        t.loud = std.num.max(t.loud, loudest_in(sample))
+        t.remember_voice(sample)
+        return
+    }
     if t.began == 0 || t.paused != 0 || at < t.resumed { return }
-    if kind == SOUND && t.sound != 0 { t.sound_end = t.hear(t.sound, t.sound_end, sample, at - t.away) }
-    if kind == VOICE && t.voice != 0 { t.voice_end = t.hear(t.voice, t.voice_end, sample, at - t.away) }
+    let when = at - t.away
+    if kind == SOUND && t.sound != 0 { t.sound_end = t.hear(t.sound, t.sound_end, sample, when) }
+    if kind == VOICE && t.voice != 0 {
+        if t.muted != 0 { t.voice_end = t.rest(t.voice, t.voice_end, t.voice_like, when + nanoseconds(Films.long(sample))) } else if fitted(sample, held(t.voice_like)) is .Some(s) {
+            defer Mac.release_cf(s)
+            let before = t.voice_end
+            t.voice_end = t.hear(t.voice, t.voice_end, s, when)
+            // Only what gets to the file counts as heard.
+            if t.voice_end > before {
+                let loud = loudest_in(s)
+                t.loud = std.num.max(t.loud, loud)
+                t.written = std.num.max(t.written, loud)
+            }
+        }
+    }
     if t.ended == 0 { t.hold(at) }
+}
+
+/// The track will have the format that the microphone has now.
+priv fn Tape.remember_voice(mut t: Tape, sample: Obj) needs { Mac, Films, std.Unsafe } {
+    let .Some(format) = Films.format_of(sample) else { return }
+    let .Some(kind) = kind_of(format) else { return }
+    if t.voice_like != 0 && kind_of(held(t.voice_like)) is .Some(old) && old.rate == kind.rate && old.channels == std.num.min(kind.channels, 2) { return }
+    if t.voice_like != 0 { Mac.release_cf(held(t.voice_like)) }
+    // macOS doesn't encode more than two channels without knowing where each one is.
+    t.voice_like = if kind.channels <= 2 { Mac.retain_cf(format).raw } else { new_format(kind.rate, 1).raw }
 }
 
 /// A hole in a sound, or one that comes twice, is let be when it's shorter. Nobody notices it.
@@ -233,26 +296,119 @@ priv const SILENCES: u64 = 8
 ///
 /// The encoder puts each sound right after the one before, whatever its time is. Without silence in a hole, all that comes later would be heard too soon. Each pause leaves one, as it doesn't begin or end with a sound.
 priv fn Tape.hear(mut t: Tape, input: u64, end: i64, sample: Obj, at: i64) -> i64 needs { Mac, Screens, Desk, Films, std.Unsafe } {
-    let until = if end == 0 { at } else { end }
-    if at + HOLE < until { return until }
+    let .Some(format) = Films.format_of(sample) else { return end }
+    let until = t.rest(input, end, format.raw, at)
+    // The rest of a long hole is filled when the next one comes. This one would be too soon. And one that comes twice isn't written again.
+    if at - until > HOLE || at + HOLE < until || !t.write(input, sample, at) { return until }
+    until + nanoseconds(Films.long(sample))
+}
+
+/// Writes silence to a track with sound until `end`, as far as `to`, and gives the new end. A track begins with the movie.
+priv fn Tape.rest(mut t: Tape, input: u64, end: i64, format: u64, to: i64) -> i64 needs { Mac, Screens, Desk, Films, std.Unsafe } {
+    let until = if end == 0 { t.began } else { end }
     for _ in 0..SILENCES {
-        if at - until <= HOLE { break }
-        let long = std.num.min(at - until, SILENCE)
-        let .Some(silence) = silence_like(sample, until, long) else { return until }
+        if to - until <= HOLE { break }
+        let long = std.num.min(to - until, SILENCE)
+        let .Some(silence) = silence_like(held(format), until, long) else { return until }
         defer Mac.release_cf(silence)
         if !t.write(input, silence, until) { return until }
         until += nanoseconds(Films.long(silence))
     }
-    // The rest of a long hole is filled when the next one comes. This one would be too soon.
-    if at - until > HOLE || !t.write(input, sample, at) { return until }
-    until + nanoseconds(Films.long(sample))
+    until
 }
 
-/// Silence of the same kind as a sound. Whoever asks releases it.
-priv fn silence_like(sample: Obj, at: i64, long: i64) -> Option<Obj> needs { Mac, Films, std.Unsafe } {
+/// How late a sound may come before silence takes its place.
+priv const LATE: i64 = 1_000_000_000
+
+/// Writes silence where no sound comes, as when a microphone is taken away. The pieces of the file wait for all of its tracks, so without it nothing at all would be safe on the disk.
+priv fn Tape.keep_up(mut t: Tape, now: i64) needs { Mac, Screens, Desk, Films, std.Unsafe } {
+    if t.ended != 0 || t.began == 0 || t.paused != 0 || now < t.resumed { return }
+    let due = now - t.away - LATE
+    if t.sound != 0 { t.sound_end = t.rest(t.sound, t.sound_end, t.sound_like, due) }
+    if t.voice != 0 { t.voice_end = t.rest(t.voice, t.voice_end, t.voice_like, due) }
+}
+
+priv fn kind_of(format: Obj) -> Option<SoundKind> needs { Films, std.Unsafe } { if Films.kind_of(format) is .Some(place) { .Some(place.read()) } else { .None } }
+
+/// Plain sound: numbers with a fraction, each channel apart. Whoever asks releases it.
+priv fn new_format(rate: f64, channels: u32) -> Obj needs { Films } {
+    let out: u64 = 0
+    // 'lpcm', as native numbers with a fraction, packed.
+    let _ = Films.new_format(0, SoundKind { rate, id: 0x6c70636d, flags: 1 | 8 | APART, packet_bytes: 4, packet_frames: 1, frame_bytes: 4, channels, bits: 32, none: 0 }, 0, 0, 0, 0, 0, mut out)
+    held(out)
+}
+
+/// What a microphone gave, as one channel of numbers from -1 to 1, and how many of them are a second. `None` for what isn't plain sound.
+priv fn floats_in(sample: Obj) -> Option<(Vec<f32>, f64)> needs { Films, std.Unsafe } {
     let .Some(format) = Films.format_of(sample) else { return .None }
-    let .Some(place) = Films.kind_of(format) else { return .None }
-    let kind = place.read()
+    let .Some(kind) = kind_of(format) else { return .None }
+    let .Some(data) = Films.sound_in(sample) else { return .None }
+    let channels = std.num.max(kind.channels.to_u64(), 1)
+    let frames = Films.frames_in(sample).to_u64()
+    let n = frames * channels
+    let all = Vec.filled<f32>(n, 0.0)
+    if n == 0 { return .Some((all, kind.rate)) }
+    if (kind.flags & 1) != 0 && kind.bits == 32 {
+        if Films.get_floats(data, 0, n * 4, mut all) != 0 { return .None }
+    } else if kind.bits == 16 {
+        let shorts = Vec.filled<i16>(n, 0)
+        if Films.get_shorts(data, 0, n * 2, mut shorts) != 0 { return .None }
+        for i in 0..n { all[i] = shorts[i].to_f32() / 32768.0 }
+    } else if kind.bits == 32 {
+        let wholes = Vec.filled<i32>(n, 0)
+        if Films.get_wholes(data, 0, n * 4, mut wholes) != 0 { return .None }
+        for i in 0..n { all[i] = wholes[i].to_f32() / 2147483648.0 }
+    } else { return .None }
+    if channels == 1 { return .Some((all, kind.rate)) }
+    // Of a device with many inputs only one has a microphone, so the others don't make it quieter.
+    let share: f32 = if channels == 2 { 0.5 } else { 1.0 }
+    let is_apart = (kind.flags & APART) != 0
+    let step: u64 = if is_apart { 1 } else { channels }
+    let next: u64 = if is_apart { frames } else { 1 }
+    let out = Vec.filled<f32>(frames, 0.0)
+    for i in 0..frames {
+        let sum: f32 = 0.0
+        for c in 0..channels { sum += all[i * step + c * next] }
+        out[i] = std.num.clamp(sum * share, -1.0, 1.0)
+    }
+    .Some((out, kind.rate))
+}
+
+priv fn loudest_in(sample: Obj) -> f32 needs { Films, std.Unsafe } {
+    let most: f32 = 0.0
+    if floats_in(sample) is .Some(found) { for x in found.0 { most = std.num.max(most, x.abs()) } }
+    most
+}
+
+/// A sound of the microphone that fits in a track of this format. The encoder keeps the rate of the first one, and would play another too fast or too slow, as when headphones take the place of the microphone. Whoever asks releases it.
+priv fn fitted(sample: Obj, format: Obj) -> Option<Obj> needs { Mac, Films, std.Unsafe } {
+    let .Some(own) = Films.format_of(sample) else { return .None }
+    let .Some(kind) = kind_of(own) else { return .None }
+    let .Some(wanted) = kind_of(format) else { return .None }
+    if kind.rate == wanted.rate && kind.channels <= 2 { return .Some(Mac.retain_cf(sample)) }
+    let .Some((from, rate)) = floats_in(sample) else { return .None }
+    let n = (from.len().to_f64() * wanted.rate / rate).round().to_u64()
+    if n == 0 || from.is_empty() { return .None }
+    let to = Vec.filled<f32>(n, 0.0)
+    for i in 0..n {
+        let place = std.num.min(i.to_f64() * rate / wanted.rate, (from.len() - 1).to_f64())
+        let k = place.floor().to_u64()
+        let part = (place - k.to_f64()).to_f32()
+        to[i] = from[k] * (1.0 - part) + from[std.num.min(k + 1, from.len() - 1)] * part
+    }
+    let plain = new_format(wanted.rate, 1)
+    defer Mac.release_cf(plain)
+    let block: u64 = 0
+    if Films.new_block(0, 0, n * 4, 0, 0, 0, n * 4, 1, mut block) != 0 || block == 0 { return .None }
+    defer Mac.release_cf(held(block))
+    let out: u64 = 0
+    if Films.put_floats(to, held(block), 0, n * 4) != 0 || Films.new_sound(0, held(block), plain, n.to_i64(), moment(0), 0, mut out) != 0 || out == 0 { return .None }
+    .Some(held(out))
+}
+
+/// Silence of this format. Whoever asks releases it.
+priv fn silence_like(format: Obj, at: i64, long: i64) -> Option<Obj> needs { Mac, Films, std.Unsafe } {
+    let .Some(kind) = kind_of(format) else { return .None }
     let count = (long.to_f64() / 1.0e9 * kind.rate).round().to_u64()
     let bytes = count * kind.frame_bytes.to_u64() * (if (kind.flags & APART) != 0 { kind.channels.to_u64() } else { 1 })
     if bytes == 0 { return .None }
@@ -287,9 +443,9 @@ pub fn on_sample(this: Obj, _s: Selector, _stream: Obj, sample: Obj, kind: i64) 
 
 /// macOS ended the stream by itself.
 @c_fn("shotato_film_end")
-pub fn on_stream_end(this: Obj, _s: Selector, _stream: Obj, error: Obj) {
+pub fn on_stream_end(this: Obj, _s: Selector, stream: Obj, error: Obj) {
     provide { std.Unsafe } { provide { Mac, Screens, Desk, Films } {
-        with_tape(this) { t => t.fail(.Some(error)) }
+        with_tape(this) { t => if stream.raw == t.stream { t.fail(.Some(error)) } }
     } }
 }
 
@@ -318,9 +474,11 @@ pub struct Recipe {
     pub counts: bool
 }
 
-@derive(Copy)
 pub struct Film {
-    /// What macOS records. `None` for a film that only takes the samples that it's given.
+    /// What macOS records of a display. `None` for a film that only takes the samples that it's given.
+    priv camera: Option<Camera>
+    priv part: Rect
+    priv size: (u64, u64)
     priv stream: Option<Obj>
     pub teller: Obj
     priv queue: Obj
@@ -353,8 +511,12 @@ priv fn sound_input(writer: Obj) -> u64 needs { Mac, Desk, Films } { Film.input(
 /// A new MP4 file, without anything in it yet. Whoever asks releases it.
 priv fn new_writer(path: str) -> Option<Obj> needs { Mac, Desk, Films } { Films.init_writer(Desk.alloc(Films.writer_class()), Desk.file_url(Desk.url_class(), ns(path)), ns("public.mpeg-4"), 0) }
 
+/// A file that is being written, and what goes into it. 0 for what doesn't.
+@derive(Copy)
+priv struct Tracks { writer: u64, picture: u64, sound: u64, voice: u64 }
+
 /// The file, ready to be written. `None` when it can't be: there is no such folder, or no room.
-priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tape> needs { Mac, Screens, Desk, Films } {
+priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tracks> needs { Mac, Desk, Films } {
     let .Some(writer) = new_writer(path) else { return .None }
     Films.set_pieces(writer, moment(PIECE))
     let how = Mac.dictionary(Mac.dictionary_class())
@@ -369,69 +531,108 @@ priv fn open_writer(path: str, size: (u64, u64), recipe: Recipe) -> Option<Tape>
     // The voice goes first, for those that play only one of them.
     let voice = if recipe.voice { sound_input(writer) } else { 0 }
     let sound = if recipe.sound { sound_input(writer) } else { 0 }
-    let t = Tape { lock: Screens.new_signal(1), writer: writer.raw, picture, sound, voice, last: 0, began: 0, away: 0, paused: 0, resumed: 0, shown: 0, sound_end: 0, voice_end: 0, ended: 0 }
-    if Films.start_writing(writer) { return .Some(t) }
-    t.release()
+    if Films.start_writing(writer) { return .Some(Tracks { writer: writer.raw, picture, sound, voice }) }
+    for o in [picture, sound, voice, writer.raw] { if o != 0 { Mac.release_cf(held(o)) } }
     .None
 }
 
 /// The last thing that a tape does: no sample is written after it.
-priv fn Tape.close(mut t: Tape) needs { Films } {
+priv fn Tape.close(mut t: Tape) needs { Mac, Screens, Desk, Films, std.Unsafe } {
     if t.ended == 0 { t.ended = 1 }
     let writer = held(t.writer)
     if Films.status(writer) != WRITING { return }
     if t.began == 0 { Films.give_up(writer); return }
     let now = if t.paused != 0 { t.paused } else { host_now() }
-    Films.end_at(writer, moment(std.num.max(now - t.away, t.shown)))
+    let end = std.num.max(now - t.away, t.shown)
+    // The encoder shows the last frame as long as the one before, so a screen that stood still would end too soon. What was seen during a pause isn't for the movie.
+    if t.paused == 0 && end - FRAME > t.shown + FRAME { let _ = t.write(t.picture, held(t.last), end - FRAME) }
+    // All tracks go to the end.
+    if t.sound != 0 { t.sound_end = t.rest(t.sound, t.sound_end, t.sound_like, end) }
+    if t.voice != 0 { t.voice_end = t.rest(t.voice, t.voice_end, t.voice_like, end) }
+    Films.end_at(writer, moment(end))
     for i in [t.picture, t.sound, t.voice] { if i != 0 { Films.close_input(held(i)) } }
 }
 
-priv fn Tape.release(t: Tape) needs { Mac } { for o in [t.last, t.picture, t.sound, t.voice, t.writer] { if o != 0 { Mac.release_cf(held(o)) } } }
+priv fn Tape.release(t: Tape) needs { Mac } { for o in [t.last, t.sound_like, t.voice_like, t.picture, t.sound, t.voice, t.writer] { if o != 0 { Mac.release_cf(held(o)) } } }
 
-/// Starts to record a part of a display to a new file, without the windows of Shotato. `None` when macOS or the disk don't let it.
-pub fn Film.start(cls: Obj, display: Display, part: Rect, path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
+/// A film of a part of a display, without the windows of Shotato. It neither sees nor hears anything yet. `None` when macOS doesn't let it.
+pub fn Film.open(cls: Obj, display: Display, part: Rect) -> Option<Film> needs { Everything, std.Unsafe } {
     let .Some(camera) = outer_camera(display) else { return .None }
-    defer camera.put_away()
-    Film.roll(cls, camera, part.offset(-display.area.x, -display.area.y), film_size(part, display.scale), path, recipe)
+    .Some(Film.with(cls, .Some(camera), part.offset(-display.area.x, -display.area.y), film_size(part, display.scale)))
 }
 
-/// Opens the file of a film, which then takes the samples that its teller is given.
-pub fn Film.load(cls: Obj, size: (u64, u64), path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
-    let .Some(tape) = open_writer(path, size, recipe) else { return .None }
+/// A film of what a camera sees in a part of its display, which puts the camera away at the end. Without one, it takes the samples that its teller is given.
+pub fn Film.with(cls: Obj, camera: Option<Camera>, part: Rect, size: (u64, u64)) -> Film needs { Screens, Films, std.Unsafe } {
     // More than a tape takes.
-    let teller = Films.new_teller(cls, 256)
-    Films.tape_of(teller).write(tape)
-    .Some(Film { stream: .None, teller, queue: Films.new_queue(c"shotato.film", 0), awake: .None })
+    let teller = Films.new_teller(cls, 384)
+    Films.tape_of(teller).write(Tape { lock: Screens.new_signal(1), stream: 0, writer: 0, picture: 0, sound: 0, voice: 0, last: 0, began: 0, away: 0, paused: 0, resumed: 0, shown: 0, sound_end: 0, voice_end: 0, sound_like: 0, voice_like: 0, muted: 0, loud: -1.0, written: 0.0, ended: 0 })
+    Film { camera, part, size, stream: .None, teller, queue: Films.new_queue(c"shotato.film", 0), awake: .None }
 }
 
-/// Starts to record what a camera sees in a part of its display.
-pub fn Film.roll(cls: Obj, camera: Camera, part: Rect, size: (u64, u64), path: str, recipe: Recipe) -> Option<Film> needs { Everything, std.Unsafe } {
+/// Starts to see, and to hear what the recipe says, or changes to it. Nothing is written by that. Says `false` when macOS doesn't let it, and then it neither sees nor hears.
+pub fn Film.look(mut f: Film, recipe: Recipe) -> bool needs { Everything, std.Unsafe } {
+    let .Some(camera) = f.camera else { return true }
+    f.look_away()
     Films.take_menu_bar(camera.filter, recipe.menu_bar)
     let how = camera.settings
-    Screens.set_part(how, part)
-    Screens.set_width(how, size.0)
-    Screens.set_height(how, size.1)
+    Screens.set_part(how, f.part)
+    Screens.set_width(how, f.size.0)
+    Screens.set_height(how, f.size.1)
     Screens.set_cursor(how, recipe.pointer)
     Films.show_clicks(how, recipe.clicks)
     Films.set_colors(how, Mac.srgb_name().read())
     Films.take_sound(how, recipe.sound)
     Films.leave_own_sound(how, true)
     Films.take_voice(how, recipe.voice)
-
-    let .Some(f) = Film.load(cls, size, path, recipe) else { return .None }
     let teller = f.teller
     let queue = f.queue
     let stream = Films.init_stream(Screens.alloc(Films.stream_class()), camera.filter, how, teller)
-    f.stream = .Some(stream)
+    with_tape(teller) { t => t.stream = stream.raw }
     let given = Films.give(stream, teller, PICTURE, queue, 0) && (!recipe.sound || Films.give(stream, teller, SOUND, queue, 0)) && (!recipe.voice || Films.give(stream, teller, VOICE, queue, 0))
+    f.stream = .Some(stream)
     let started = given && succeeds() { done => Films.start(stream, done) }
-    if started {
-        f.awake = .Some(stay_awake("Recording the screen"))
-        return .Some(f)
-    }
-    let _ = f.stop()
-    .None
+    if !started { f.look_away() }
+    started
 }
+
+priv fn Film.look_away(mut f: Film) needs { Everything, std.Unsafe } {
+    let .Some(stream) = f.stream else { return }
+    with_tape(f.teller) { t =>
+        t.stream = 0
+        t.loud = -1.0
+        // One that couldn't start may have said that it ended.
+        if t.writer == 0 { t.ended = 0; t.paused = 0 }
+    }
+    // It doesn't matter if macOS has stopped it before.
+    let _ = succeeds() { done => Films.stop(stream, done) }
+    Desk.release(stream)
+    f.stream = .None
+}
+
+/// Starts to write to a new file. Says `false` when the disk doesn't let it.
+pub fn Film.write(mut f: Film, path: str, recipe: Recipe) -> bool needs { Everything, std.Unsafe } {
+    let .Some(tracks) = open_writer(path, f.size, recipe) else { return false }
+    with_tape(f.teller) { t => t.begin(tracks) }
+    f.awake = .Some(stay_awake("Recording the screen"))
+    true
+}
+
+/// The loudest peak of the microphone since the last time that this was asked, from 0 to 1. `None` when nothing has come from it.
+pub fn Film.level(f: Film) -> Option<f32> needs { Screens, Films, std.Unsafe } {
+    let loud: f32 = 0.0
+    with_tape(f.teller) { t => loud = t.loud; t.loud = -1.0 }
+    if loud < 0.0 { .None } else { .Some(loud) }
+}
+
+/// The loudest peak of the microphone in the file.
+pub fn Film.loudest(f: Film) -> f32 needs { Screens, Films, std.Unsafe } {
+    let loud: f32 = 0.0
+    with_tape(f.teller) { t => loud = t.written }
+    loud
+}
+
+/// Writes silence in place of the microphone, or what it hears again.
+pub fn Film.mute(f: Film, on: bool) needs { Screens, Films, std.Unsafe } { with_tape(f.teller) { t => t.muted = if on { 1 } else { 0 } } }
 
 /// Keeps the Mac from falling asleep by itself, as nobody may touch it for long. It lasts until `let_sleep`.
 priv fn stay_awake(why: str) -> Obj needs { Mac, Desk, Films } {
@@ -444,11 +645,15 @@ priv fn let_sleep(a: Obj) needs { Desk, Films } {
     Desk.release(a)
 }
 
-/// To be called each second: shows the last frame again when nothing moves. Gives the error of macOS when the film has ended.
+/// To be called each second: shows the last frame again when nothing moves, and fills what has no sound. Gives the error of macOS when the film has ended.
 pub fn Film.tick(f: Film) -> Option<i64> needs { Everything, std.Unsafe } {
     with_tape(f.teller) { t =>
-        if Films.status(held(t.writer)) != WRITING { t.fail(Films.error(held(t.writer))) }
-        t.hold(host_now())
+        if t.writer != 0 {
+            if Films.status(held(t.writer)) != WRITING { t.fail(Films.error(held(t.writer))) }
+            let now = host_now()
+            t.hold(now)
+            t.keep_up(now)
+        }
     }
     let ended = Films.tape_of(f.teller).read().ended
     if ended == 0 { .None } else { .Some(ended) }
@@ -471,17 +676,16 @@ pub fn Film.turn(mut f: Film, paused: bool) needs { Everything, std.Unsafe } {
 }
 
 /// Ends the movie and closes its file, which can take a moment. Says whether there is anything in it.
-pub fn Film.stop(f: Film) -> bool needs { Everything, std.Unsafe } {
-    // It doesn't matter if macOS has stopped it before.
-    if f.stream is .Some(stream) { let _ = succeeds() { done => Films.stop(stream, done) } }
-    with_tape(f.teller) { t => t.close() }
+pub fn Film.stop(mut f: Film) -> bool needs { Everything, std.Unsafe } {
+    f.look_away()
+    with_tape(f.teller) { t => if t.writer != 0 { t.close() } }
     // Nobody else touches it now.
     let t = Films.tape_of(f.teller).read()
     let writer = held(t.writer)
-    if Films.status(writer) == WRITING { ends() { done => Films.finish(writer, done) } }
+    if t.writer != 0 && Films.status(writer) == WRITING { ends() { done => Films.finish(writer, done) } }
     if f.awake is .Some(a) { let_sleep(a) }
     t.release()
-    if f.stream is .Some(stream) { Desk.release(stream) }
+    if f.camera is .Some(camera) { camera.put_away() }
     Desk.release(f.teller)
     Desk.release(f.queue)
     t.began != 0

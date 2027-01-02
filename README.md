@@ -66,19 +66,29 @@ only downwards, and up to 30,000 pixels.
 <img src="docs/recording.png" width="280" alt="The panel of a recording that has ended, with a frame of it, its length and the buttons to open it, to find it and to copy it">
 
 Press `⌥⇧⌘R` and select as for a capture: drag for a portion, click for a window or an empty place for its
-display, or press `F`. After a count to three it begins. The potato turns red, with the time beside it, and
-its menu can stop, pause and discard the recording. The same shortcut stops it too. `Esc` cancels only the
-count, as later it belongs to the app that is recorded.
+display, or press `F`. A panel beside the selection counts to three, and there you choose what is heard:
 
-It ends as an MP4 file (H.264) beside the saved captures. A panel shows it for a while: drag its picture to
-where you want the file, or open, find or copy it. macOS opens it with QuickTime Player, where `⌘T` trims
-its ends. A discarded recording goes to the Trash.
+<img src="docs/recording-begins.png" width="348" alt="The panel where a recording begins: the count, a switch for the microphone with its level, another for the sound of the Mac, and the buttons to cancel and to record">
+
+`M` turns the microphone on or off and `S` the sound of the Mac, as a click does. The bars move when the
+microphone hears, and the panel says so when nobody will be heard. There is no hurry: the count waits while
+the pointer is on the panel, and `Return` begins at once. Shotato remembers the choice, which is also in the
+settings. macOS asks for the microphone the first time that you turn it on. `Esc` cancels.
+
+While it records, the potato is red, with the time and a microphone beside it, which is crossed out when your
+voice isn't recorded. Its menu says why, mutes the microphone and takes it again, and stops, pauses or
+discards the recording. The same shortcut stops it too. If you forgot the microphone, the menu goes on with it
+in another movie.
+
+It ends as an MP4 file (H.264) beside the saved captures. A panel shows it for a while, and says when there is
+no voice in it: drag its picture to where you want the file, or open, find or copy it. macOS opens it with
+QuickTime Player, where `⌘T` trims its ends. A discarded recording goes to the Trash.
 
 - What is recorded is a place on one display. A window that moves away isn't followed.
 - No window of Shotato is in the movie, not even pinned pictures. The time in the menu bar can't be left out
   by itself, so neither is the menu bar, unless you want it in the settings.
-- The settings have the pointer, a circle where you click, the sound of the Mac and the microphone. The last
-  two are off at first, and macOS asks for the microphone when you turn it on.
+- The settings also have the pointer, a circle where you click, and the count. Without it, a recording begins
+  when you press `Return`.
 - With both sounds, each has a track of its own. QuickTime Player plays them together, but browsers play only
   the first one, which is the microphone. [Labs](#labs) can put them in one.
 

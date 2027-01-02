@@ -297,6 +297,8 @@ pub enum Command {
     JoinSounds
     // While it records
     Pause
+    /// Mutes the microphone and takes it again, or goes on with it in another movie.
+    Mute
     /// Throws the recording away.
     Drop
     // On a pinned picture
@@ -319,10 +321,10 @@ pub enum Command {
 }
 
 /// All of them. The number of a command is its place here, and 0 is none.
-pub const COMMANDS: [Command; 39] = [
+pub const COMMANDS: [Command; 40] = [
     .Portion, .Everything, .Quick, .Last, .Scroll, .Words, .Record, .Past, .EmptyPast, .Allow, .Preferences, .About, .Quit
     .OpenAtLogin, .KeepHistory, .RememberHand, .PlaySounds, .ChooseFolder, .SystemFolder, .FirstShortcuts
-    .FilmPointer, .FilmClicks, .FilmMenuBar, .FilmSound, .FilmVoice, .FilmCount, .JoinSounds, .Pause, .Drop
+    .FilmPointer, .FilmClicks, .FilmMenuBar, .FilmSound, .FilmVoice, .FilmCount, .JoinSounds, .Pause, .Mute, .Drop
     .PinCopy, .PinSave, .PinClose, .PinCloseAll, .Cancel, .Finish, .Voice, .Sleep, .FilmEnded, .Dropped
 ]
 

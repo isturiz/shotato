@@ -1,0 +1,186 @@
+/// The panel beside a selection that is about to be recorded: whether the microphone and the Mac are heard, and the count. It isn't in the movie.
+namespace shotato
+
+@derive(Copy, Eq, Show)
+pub enum SwitchWish { Going, Voice, Sound, Begin, Cancel }
+
+/// Where things are in the panel, as places on the screen.
+@derive(Eq, Show)
+pub struct SwitchSheet { pub area: Rect, pub count: Rect, pub voice: Rect, pub sound: Rect, pub note: Rect, pub cancel: Rect, pub begin: Rect }
+
+priv const SWITCHES: Size = Size { w: 348.0, h: 156.0 }
+priv const ROW_HEIGHT: f64 = 34.0
+
+/// Beside the selection, where the hand is when it lets go of it.
+pub fn switch_sheet(selection: Rect, home: Rect) -> SwitchSheet {
+    let area = beside(selection, SWITCHES, home)
+    let count = Rect { x: area.x + 12.0, y: area.y + 12.0, w: 64.0, h: ROW_HEIGHT * 2.0 + 4.0 }
+    let x = count.right() + 10.0
+    let voice = Rect { x, y: count.y, w: area.right() - 12.0 - x, h: ROW_HEIGHT }
+    let note = Rect { x: area.x + 14.0, y: count.bottom() + 7.0, w: area.w - 28.0, h: 18.0 }
+    let w = (area.w - 32.0) / 2.0
+    let cancel = Rect { x: area.x + 12.0, y: area.bottom() - 12.0 - 28.0, w, h: 28.0 }
+    SwitchSheet { area, count, voice, sound: voice.offset(0.0, ROW_HEIGHT + 4.0), note, cancel, begin: cancel.offset(w + 8.0, 0.0) }
+}
+
+/// A click anywhere on a line turns its switch.
+pub fn SwitchSheet.at(s: SwitchSheet, p: Point) -> SwitchWish { if s.voice.contains(p) { .Voice } else if s.sound.contains(p) { .Sound } else if s.begin.contains(p) { .Begin } else if s.cancel.contains(p) { .Cancel } else { .Going } }
+
+/// What a key means in the panel.
+pub fn switch_key(code: u16, text: str, command: bool) -> SwitchWish {
+    if code == RETURN || code == ENTER { return .Begin }
+    if code == ESCAPE || (command && (text == "." || text == "w")) { return .Cancel }
+    if command { .Going } else if text == "m" { .Voice } else if text == "s" { .Sound } else { .Going }
+}
+
+/// How the count goes.
+@derive(Copy, Eq, Show)
+pub enum Count {
+    Seconds { left: u64 }
+    /// The pointer is on the panel, so there is no hurry.
+    Held
+    /// The user doesn't want a count, so Return begins.
+    Waits
+}
+
+/// What is said of the sound before a recording begins, and whether it's a warning.
+pub fn SwitchLook.note(l: SwitchLook, spanish: bool) -> (str, bool) {
+    match l.ear {
+        .Off => if l.sound {
+            (if spanish { "Sin voz: no se oirá lo que digas." } else { "No voice: nothing you say will be heard." }, true)
+        } else {
+            (if spanish { "Sin sonido: no se oirá lo que digas." } else { "No sound: nothing you say will be heard." }, true)
+        }
+        .Broken => (if spanish { "Sin voz: macOS no da el micrófono." } else { "No voice: macOS doesn't give the microphone." }, true)
+        .Deaf => (if spanish { "El micrófono no da ningún sonido." } else { "The microphone gives no sound at all." }, true)
+        .Waits => (if spanish { "Di algo para probar el micrófono." } else { "Say something to try the microphone." }, false)
+        .Hears | .Muted => (if spanish { "El micrófono oye: habla y míralo moverse." } else { "The microphone hears: talk, and it moves." }, false)
+    }
+}
+
+/// All that is seen in the panel.
+@derive(Copy, Eq, Show)
+pub struct SwitchLook { pub ear: Ear, pub sound: bool, pub bars: u64, pub count: Count }
+
+pub struct Switches {
+    pub sheet: SwitchSheet
+    priv display: Display
+    pub window: Obj
+    pub layer: Obj
+    /// What was drawn last.
+    priv look: Option<SwitchLook> = .None
+    /// Where the pointer was at first. Until it moves it's there by chance, as the panel comes to where it is.
+    priv first: Point
+    priv moved: bool = false
+    priv pressed: SwitchWish = .Going
+    priv spanish: bool
+}
+
+pub fn Switches.open(cls: Obj, display: Display, selection: Rect, spanish: bool) -> Switches needs { Mac, Screens, Desk } {
+    let sheet = switch_sheet(selection, display.area)
+    let window = float(cls, sheet.area)
+    let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
+    Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: sheet.area.w, h: sheet.area.h })
+    Switches { sheet, display, window, layer, first: pointer(), spanish }
+}
+
+/// It takes the keyboard, as the selection had it before. The app in front stays in front.
+pub fn Switches.show(s: Switches) needs { Desk } { Desk.show(s.window, .None) }
+
+pub fn Switches.hide(s: Switches) needs { Desk } { Desk.hide(s.window, .None) }
+
+pub fn Switches.close(s: Switches) needs { Desk } {
+    Desk.hide(s.window, .None)
+    Desk.release(s.window)
+}
+
+/// Whether the pointer has come to the panel.
+pub fn Switches.is_held(mut s: Switches) -> bool needs { Screens } {
+    let p = pointer()
+    if p.distance(s.first) > 2.0 { s.moved = true }
+    s.moved && s.sheet.area.contains(p)
+}
+
+/// Hears an event of its window, and says what the user wants. `None` leaves it to macOS.
+pub fn Switches.hear(mut s: Switches, event: Obj) -> Option<SwitchWish> needs { Desk } {
+    if Desk.window_of(event) != .Some(s.window) { return .None }
+    let kind = Desk.kind(event)
+    if kind == KEY_DOWN {
+        let text = match Desk.key_text(event) {
+            .Some(t) => text_of(t).lower()
+            .None => ""
+        }
+        return .Some(switch_key(Desk.key_code(event), text, (Desk.flags(event) & COMMAND) != 0))
+    }
+    if kind != LEFT_DOWN && kind != LEFT_UP { return .None }
+    let at = Desk.place(event)
+    let wish = s.sheet.at(Point { x: s.sheet.area.x + at.x, y: s.sheet.area.bottom() - at.y })
+    if kind == LEFT_DOWN {
+        s.pressed = wish
+        // After a click somewhere else, the keys come back here.
+        if !Desk.has_keys(s.window) { Desk.show(s.window, .None) }
+        return .Some(.Going)
+    }
+    // As buttons do: pressed and let go on the same one.
+    let same = wish == s.pressed
+    s.pressed = .Going
+    .Some(if same { wish } else { .Going })
+}
+
+priv const QUIET_TEXT: Color = Color { r: 0.72, g: 0.72, b: 0.74 }
+
+/// Shows it as it is now, if something has changed.
+pub fn Switches.draw(mut s: Switches, look: SwitchLook) needs { Mac, Desk, std.Unsafe } {
+    if s.look == .Some(look) { return }
+    s.look = .Some(look)
+    let sheet = s.sheet.clone()
+    let .Some(c) = Canvas.open(sheet.area, s.display.scale, .None) else { return }
+    defer c.close()
+    c.panel(sheet.area)
+    c.fill(sheet.count, 8.0, WHITE, 0.08)
+    let middle = sheet.count.center()
+    let upper = Rect { h: 50.0, y: sheet.count.y + 4.0, ..sheet.count }
+    let lower = Rect { h: 14.0, y: sheet.count.bottom() - 18.0, ..sheet.count }
+    match look.count {
+        .Seconds { left } => c.centered("$left", sheet.count, digits_ink(46.0, 0.3, WHITE))
+        .Held => {
+            c.symbol("pause.fill", upper.center(), 24.0, WHITE, 0.8)
+            c.centered(if s.spanish { "en espera" } else { "on hold" }, lower, ink(10.0, 0.0, QUIET_TEXT))
+        }
+        .Waits => c.dot(middle, 13.0, PAINTS[0], 1.0)
+    }
+    let hears = look.ear.is_on()
+    s.draw_line(c, sheet.voice, if hears { "mic.fill" } else { "mic.slash.fill" }, if s.spanish { "Micrófono" } else { "Microphone" }, "M", hears, PAINTS[1])
+    s.draw_line(c, sheet.sound, if look.sound { "speaker.wave.2.fill" } else { "speaker.slash.fill" }, if s.spanish { "Sonido del Mac" } else { "Sound of the Mac" }, "S", look.sound, QUIET_TEXT)
+    if hears {
+        for i in 0..BARS {
+            let bar = Rect { x: sheet.voice.x + 130.0 + i.to_f64() * 6.0, y: sheet.voice.center().y - 7.0, w: 4.0, h: 14.0 }
+            c.fill(bar, 1.5, if i < look.bars { PAINTS[2] } else { WHITE }, if i < look.bars { 1.0 } else { 0.15 })
+        }
+    }
+    let (words, warns) = look.note(s.spanish)
+    c.text(words, sheet.note.origin(), ink(12.0, if warns { 0.3 } else { 0.0 }, if warns { PAINTS[1] } else { QUIET_TEXT }))
+    c.fill(sheet.cancel, 7.0, WHITE, 0.12)
+    c.centered(if s.spanish { "Cancelar  esc" } else { "Cancel  esc" }, sheet.cancel, ink(12.0, 0.23, WHITE))
+    c.fill(sheet.begin, 7.0, PAINTS[0], 1.0)
+    c.centered(if s.spanish { "Grabar  ↩" } else { "Record  ↩" }, sheet.begin, ink(12.0, 0.3, WHITE))
+    let .Some(picture) = c.picture() else { return }
+    defer Mac.release_cf(picture)
+    Desk.begin(Desk.transaction())
+    Desk.without_animation(Desk.transaction(), true)
+    Desk.set_contents(s.layer, .Some(picture))
+    Desk.commit(Desk.transaction())
+}
+
+/// A switch with its name, the key that turns it, and how it is. Off, its symbol has the color `off`.
+priv fn Switches.draw_line(_s: Switches, c: Canvas, r: Rect, symbol: str, name: str, key: str, on: bool, off: Color) needs { Mac, std.Unsafe } {
+    c.fill(r, 8.0, WHITE, 0.05)
+    let y = r.center().y
+    c.symbol(symbol, Point { x: r.x + 17.0, y }, 13.0, if on { WHITE } else { off }, 1.0)
+    let look = ink(13.0, 0.0, WHITE)
+    c.text(name, Point { x: r.x + 33.0, y: y - look.measure(name).h / 2.0 }, look)
+    c.centered(key, Rect { x: r.right() - 68.0, y: r.y, w: 18.0, h: r.h }, ink(11.0, 0.0, QUIET_TEXT))
+    let pill = Rect { x: r.right() - 46.0, y: y - 10.0, w: 38.0, h: 20.0 }
+    c.fill(pill, 10.0, if on { PAINTS[2] } else { WHITE }, if on { 1.0 } else { 0.25 })
+    c.dot(Point { x: if on { pill.right() - 10.0 } else { pill.x + 10.0 }, y }, 8.0, WHITE, 1.0)
+}

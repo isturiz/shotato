@@ -31,6 +31,8 @@ extern service Stage {
     @objc("mainMenu") fn main_menu(app: shotato.Obj) -> Option<shotato.Obj>
     @objc("performActionForItemAtIndex:") fn choose(menu: shotato.Obj, i: i64)
     @objc("isHidden") fn is_hidden(line: shotato.Obj) -> bool
+    @objc("isEnabled") fn is_enabled(line: shotato.Obj) -> bool
+    @objc("update") fn update(menu: shotato.Obj)
     @objc("toolTip") fn tip(b: shotato.Obj) -> Option<shotato.Obj>
     @objc("image") fn image(b: shotato.Obj) -> Option<shotato.Obj>
     @objc("buttons") fn buttons(alert: shotato.Obj) -> shotato.Obj
@@ -97,7 +99,8 @@ fn in_a_folder(films: bool) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio
     try {
         let folder = std.r#test.TempDir.with_prefix("shotato")?
         defer folder.close_quiet()
-        if films { film(folder.path())? } else { history(folder.path())? + sounds(folder.path())? }
+        let cls = shotato.make_teller_class()
+        if films { film(cls, folder.path())? } else { history(folder.path())? + sounds(cls, folder.path())? + beginning(cls, folder.path())? }
     } catch {
         std.sys.IoError { path, .. } => expect(false, "files can be written in $path")
         std.Malformed { .. } => expect(false, "the folder has a name")
@@ -123,7 +126,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.St
     if wrong == 0 { 0 } else { 1 }
 }
 
-/// Shows a small overlay for a moment, presses F19 as a keyboard does, and says whether it arrives. The terminal needs the permission for Accessibility.
+/// Shows a small overlay and then the panel of a recording, for a moment each, and says whether the keyboard gets to them. It takes the keys from whoever uses the Mac. The terminal needs the permission for Accessibility.
 fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let area = shotato.Rect { x: 0.0, y: 0.0, w: 320.0, h: 200.0 }
     let .Some(paper) = shotato.Canvas.open(area, 2.0, .None) else { return 1 }
@@ -133,11 +136,23 @@ fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let _ = shotato.Desk.set_policy(shotato.app(), 1)
     shotato.Desk.finish_launching(shotato.app())
     let display = shotato.Display { id: 0, area, scale: 2.0, screen: shotato.Screens.at(shotato.Screens.screens(shotato.Screens.screen_class()), 0) }
-    let o = shotato.Overlay.open(shotato.make_window_class(), [display], [shotato.Photo { picture: photo, area, scale: 2.0 }], shotato.Session.start([area], [], at(0.0, 0.0), .Picture))
+    let cls = shotato.make_window_class()
+    let o = shotato.Overlay.open(cls, [display], [shotato.Photo { picture: photo, area, scale: 2.0 }], shotato.Session.start([area], [], at(0.0, 0.0), .Picture))
     shotato.Desk.set_window_frame(o.panes[0].window, shotato.Rect { x: 40.0, y: 40.0, w: area.w, h: area.h }, true)
     o.show()
-    let before = shotato.Desk.has_keys(o.panes[0].window)
-    let got = false
+    let wrong = expect(gets_keys(o.panes[0].window), "a key gets to the overlay")
+    // The panel comes when the overlay goes away, as in a recording.
+    let home = shotato.Rect { x: 0.0, y: 500.0, w: 400.0, h: 300.0 }
+    let s = shotato.Switches.open(cls, shotato.Display { area: home, ..display }, shotato.Rect { x: 40.0, y: 540.0, w: 340.0, h: 40.0 }, false)
+    s.draw(shotato.SwitchLook { ear: .Off, sound: false, bars: 0, count: .Waits })
+    o.close()
+    s.show()
+    defer s.close()
+    wrong + expect(gets_keys(s.window), "and to the panel where a recording begins")
+}
+
+/// Presses F19 as a keyboard does, and says whether it gets to this window in up to two seconds.
+fn gets_keys(window: shotato.Obj) -> bool needs { Rehearsing } {
     for turn in 0..40 {
         if turn == 10 { for down in [true, false] {
             let e = Stage.press(0, 80, down)
@@ -145,12 +160,10 @@ fn keys() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
             shotato.Mac.release_cf(e)
         } }
         let .Some(e) = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 0.05), shotato.ns("kCFRunLoopDefaultMode"), true) else { continue }
-        if shotato.Desk.kind(e) == 10 { got = shotato.Desk.key_code(e) == 80 }
+        if shotato.Desk.kind(e) == 10 { return shotato.Desk.key_code(e) == 80 && shotato.Desk.window_of(e) == .Some(window) }
         shotato.Desk.send(shotato.app(), e)
     }
-    std.sys.Stdio.eprintln("has the keys: at first $before, later ${shotato.Desk.has_keys(o.panes[0].window)}; app active: ${Stage.is_active(shotato.app())}")
-    o.close()
-    expect(got, "a key gets to the overlay")
+    false
 }
 
 fn camera() -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
@@ -300,13 +313,18 @@ fn blind(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio
     wrong += expect(Stage.is_hidden(bar.blind[0]) && Stage.tip(button) is .Some(t) && shotato.text_of(t) == "Shotato", "nothing of it stays when the permission is back")
 
     let record = [line.1 for line in bar.lines if line.0 == .Record][0]
-    wrong += expect(Stage.is_hidden(bar.film[0]) && Stage.is_hidden(bar.film[1]) && shotato.text_of(Stage.title(record)) == "Record Screen", "the menu can record")
-    bar.show_film(.Some(false))
+    wrong += expect(Stage.is_hidden(bar.film[0]) && Stage.is_hidden(bar.film[3]) && shotato.text_of(Stage.title(record)) == "Record Screen", "the menu can record")
+    bar.show_film(.Rolls { paused: false, ear: .Hears })
     bar.show_time("0:12")
-    wrong += expect(!Stage.is_hidden(bar.film[0]) && !Stage.is_hidden(bar.film[1]) && shotato.text_of(Stage.title(record)) == "Stop Recording" && shotato.text_of(Stage.title(button)) == " 0:12", "while it records, it can stop, and the time is beside the icon")
-    bar.show_film(.Some(true))
-    wrong += expect(shotato.text_of(Stage.title(bar.film[0])) == "Resume Recording", "a pause can end")
-    bar.show_film(.None)
+    wrong += expect(!Stage.is_hidden(bar.film[0]) && !Stage.is_hidden(bar.film[3]) && shotato.text_of(Stage.title(record)) == "Stop Recording" && shotato.text_of(Stage.title(button)) == " 0:12", "while it records, it can stop, and the time is beside the icon")
+    wrong += expect(shotato.text_of(Stage.title(bar.film[0])) == "Your Voice Is Recorded" && shotato.text_of(Stage.title(bar.film[1])) == "Mute Microphone", "the menu says that it takes the voice")
+    bar.show_film(.Rolls { paused: true, ear: .Muted })
+    wrong += expect(shotato.text_of(Stage.title(bar.film[2])) == "Resume Recording" && shotato.text_of(Stage.title(bar.film[1])) == "Unmute Microphone", "a pause can end, and so can muting")
+    bar.show_film(.Rolls { paused: false, ear: .Off })
+    wrong += expect(shotato.text_of(Stage.title(bar.film[0])) == "No Voice: The Microphone Is Off" && Stage.tip(button) is .Some(t) && shotato.text_of(t) == "No Voice: The Microphone Is Off", "without the microphone, the menu and the icon say it")
+    Stage.update(menu)
+    wrong += expect(!Stage.is_enabled(bar.film[0]) && Stage.is_enabled(bar.film[1]), "that line only says something, and the next one does something")
+    bar.show_film(.Not)
     bar.show_time("")
     wrong += expect(Stage.is_hidden(bar.film[0]) && shotato.text_of(Stage.title(record)) == "Record Screen" && shotato.text_of(Stage.title(button)) == "", "and then all is as before")
     Stage.announce(shotato.Desk.news_of(shotato.Desk.workspace(shotato.Desk.workspace_class())), shotato.ns("NSWorkspaceWillSleepNotification"), .None)
@@ -315,12 +333,12 @@ fn blind(h: shotato.Hearer) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio
     Stage.end_drag(h.target, menu, at(3.0, 4.0), 1)
     wrong += expect(Stage.drag_kind(h.target, menu, 0) == 1 && next_command() == .Some(.Dropped), "a file that is dragged away is copied, and then its panel can go")
 
-    let area = shotato.Rect { x: 0.0, y: 0.0, w: 74.0, h: 24.0 }
+    let area = shotato.Rect { x: 0.0, y: 0.0, w: 134.0, h: 24.0 }
     if shotato.Canvas.open(area, 8.0, .None) is .Some(c) {
         defer c.close()
         c.fill(area, 0.0, shotato.WHITE, 1.0)
-        for (face, x) in [(shotato.Face.Calm, 14.0f64), (.Blind, 37.0), (.Filming, 60.0)] { if shotato.menu_picture(face) is .Some(p) {
-            c.image(p, shotato.Rect { x: x - 10.0, y: 3.0, w: 20.0, h: 18.0 })
+        for (face, x) in [(shotato.Face.Calm, 14.0f64), (.Blind, 37.0), (.Filming { voice: true }, 60.0), (.Filming { voice: false }, 104.0)] { if shotato.menu_picture(face) is .Some(p) {
+            c.image(p, shotato.Rect { x: x - 10.0, y: 3.0, w: face.area().w, h: 18.0 })
             shotato.Mac.release_cf(p)
         } }
         if c.picture() is .Some(p) {
@@ -475,7 +493,13 @@ fn show_pages(layer: shotato.Obj, f: shotato.Film, tenths: u64, moves: bool) -> 
             shotato.Desk.set_contents(layer, .Some(p))
             shotato.Mac.release_cf(p)
         }
-        let _ = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), 0.1), shotato.ns("kCFRunLoopDefaultMode"), true)
+        // Each event ends a wait, so there may be many of them in a tenth of a second.
+        let end = std.perf.now_ns() + 100_000_000
+        loop {
+            let now = std.perf.now_ns()
+            if now >= end { break }
+            let _ = shotato.Desk.next_event(shotato.app(), std.u64.MAX, shotato.Desk.later(shotato.Desk.date_class(), (end - now).to_f64() / 1.0e9), shotato.ns("kCFRunLoopDefaultMode"), true)
+        }
         if i % 10 == 9 && f.tick() is .Some(code) { return .Some(code) }
     }
     .None
@@ -484,7 +508,7 @@ fn show_pages(layer: shotato.Obj, f: shotato.Film, tenths: u64, moves: bool) -> 
 fn near(ns: u64, seconds: f64) -> bool { (ns.to_f64() / 1.0e9 - seconds).abs() < 0.4 }
 
 /// Records a window of its own: with a pause, while nothing moves, cut in the middle, and ended by macOS.
-fn film(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+fn film(cls: shotato.Obj, folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     if !shotato.Screens.may_capture() { return expect(false, "this terminal may record the screen") }
     let _ = shotato.Desk.set_policy(shotato.app(), 1)
     let d = shotato.displays()[0]
@@ -497,7 +521,6 @@ fn film(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.s
     if page(0) is .Some(p) { shotato.Desk.set_contents(layer, .Some(p)) }
     Stage.show_behind(window, .None)
     defer shotato.Desk.hide(window, .None)
-    let cls = shotato.make_teller_class()
     let part = place.offset(-d.area.x, -d.area.y)
     let size = shotato.film_size(place, 2.0)
 
@@ -524,7 +547,11 @@ fn film(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.s
 
     let .Some(still) = roll(cls, window, d, part, size, "$folder/still.mp4") else { return wrong + expect(false, "another film starts") }
     let _ = show_pages(layer, still, 29, false)
-    Stage.stop(still.teller, still.teller, Stage.error(Stage.error_class(), shotato.ns("com.apple.ScreenCaptureKit.SCStreamErrorDomain"), -3821, .None))
+    let error = Stage.error(Stage.error_class(), shotato.ns("com.apple.ScreenCaptureKit.SCStreamErrorDomain"), -3821, .None)
+    Stage.stop(still.teller, window, error)
+    let unmoved = still.tick() is .None
+    if still.stream is .Some(stream) { Stage.stop(still.teller, stream, error) }
+    wrong += expect(unmoved, "what ends isn't its stream, so it goes on")
     wrong += expect(still.tick() == .Some(-3821), "the main loop hears that macOS stopped it")
     wrong += expect(still.stop() && shotato.look_into("$folder/still.mp4") is .Some(found) && near(found.0, 2.9), "and what there was until then is there, though nothing moved")
 
@@ -533,17 +560,24 @@ fn film(folder: str) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio, std.s
 }
 
 /// The only way to record in a test. Nothing but the window can be in the movie, also when it's covered or goes away, as it's all that the filter has. If macOS understood the filter in any other way, nothing is recorded.
-fn roll(cls: shotato.Obj, window: shotato.Obj, d: shotato.Display, part: shotato.Rect, size: (u64, u64), path: str) -> Option<shotato.Film> needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+fn film_of(cls: shotato.Obj, window: shotato.Obj, d: shotato.Display, part: shotato.Rect, size: (u64, u64)) -> Option<shotato.Film> needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
     let .Some(filter) = only_this(window, d) else { return .None }
-    let camera = shotato.Camera.of(filter)
-    defer camera.put_away()
     let seen = Stage.seen(filter)
     let ours = shotato.Screens.count(seen) == 1 && Stage.id(shotato.Screens.at(seen, 0)).to_i64() == Stage.number(window) && Stage.owner(shotato.Screens.at(seen, 0)) is .Some(app) && shotato.Screens.process_of(app) == shotato.Screens.our_process()
     if !ours || shotato.Screens.count(Stage.seen_apps(filter)) > 0 {
         std.sys.Stdio.eprintln("REFUSED to record: more than the window of this test would be seen")
+        shotato.Mac.release_cf(filter)
         return .None
     }
-    shotato.Film.roll(cls, camera, part, size, path, shotato.FIRST_RECIPE)
+    .Some(shotato.Film.with(cls, .Some(shotato.Camera.of(filter)), part, size))
+}
+
+/// The same, already being written to a file. What is seen first can take a moment.
+fn roll(cls: shotato.Obj, window: shotato.Obj, d: shotato.Display, part: shotato.Rect, size: (u64, u64), path: str) -> Option<shotato.Film> needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
+    let .Some(f) = film_of(cls, window, d, part, size) else { return .None }
+    if f.look(shotato.FIRST_RECIPE) && f.write(path, shotato.FIRST_RECIPE) { return .Some(f) }
+    let _ = f.stop()
+    .None
 }
 
 /// The filter of macOS that lets only one window through.
@@ -579,7 +613,7 @@ fn save_layer(layer: shotato.Obj, size: shotato.Size, path: str) needs { Rehears
 
 /// The panel that shows a recording, without showing it.
 fn take(path: str, d: shotato.Display) -> u64 needs { Rehearsing, std.Unsafe, std.sys.Stdio } {
-    let .Some(t) = shotato.Take.open(shotato.make_window_class(), d, path, [], false) else { return expect(false, "the panel opens") }
+    let .Some(t) = shotato.Take.open(shotato.make_window_class(), d, path, shotato.Story { why: .Asked }, false) else { return expect(false, "the panel opens") }
     defer t.close()
     let source = shotato.app()
     let wrong = 0u64
@@ -590,7 +624,7 @@ fn take(path: str, d: shotato.Display) -> u64 needs { Rehearsing, std.Unsafe, st
     save_layer(t.layer, size, "build/joining.png")
     wrong += expect(click(mut t, DOWN, copy, source) == .Some(.Going) && click(mut t, UP, copy, source) is .None, "while its sounds are joined, its file isn't used")
     wrong += expect(click(mut t, DOWN, t.sheet.close.center(), source) == .Some(.Going) && click(mut t, UP, t.sheet.close.center(), source) == .Some(.Close), "but the panel can be closed")
-    let .Some(t) = shotato.Take.open(shotato.make_window_class(), d, path, [], false) else { return wrong + expect(false, "the panel opens again") }
+    let .Some(t) = shotato.Take.open(shotato.make_window_class(), d, path, shotato.Story { why: .Asked }, false) else { return wrong + expect(false, "the panel opens again") }
     defer t.close()
     wrong += expect(click(mut t, DOWN, copy, source) == .Some(.Going) && click(mut t, UP, copy, source) == .Some(.Copy), "a button of the panel does what it says")
     let _ = click(mut t, DOWN, copy, source)

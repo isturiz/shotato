@@ -1,22 +1,38 @@
-/// A recording of the screen, from the count to three until it ends. What is seen of it isn't in the movie.
+/// A recording of the screen, from the panel beside the selection until it ends. What is seen of it isn't in the movie.
 namespace shotato
 
 pub struct Recording {
-    /// `None` while it counts.
+    /// It sees and hears from the start, so that the level of the microphone is that of what will be recorded. `None` until macOS has given it.
     priv film: Option<Film> = .None
+    /// Whether it's being written. Before that it counts, or waits for Return.
+    pub rolls: bool = false
     pub clock: Clock
     priv display: Display
     pub area: Rect
     pub path: str
-    priv recipe: Recipe
+    /// What it takes. The user can change it in the panel.
+    pub recipe: Recipe
     /// How many seconds it still counts.
     pub left: u64
-    /// When the next second is over. `None` during a pause.
+    /// When the second that it counts is over.
+    priv second: u64
+    /// When there is something to do. `None` during a pause.
     pub next: Option<u64>
+    pub ear: Ear = .Off
+    /// Since when the microphone is on, when something came from it for the last time, and whether it was ever heard.
+    priv since: u64 = 0
+    priv came: u64 = 0
+    priv heard: bool = false
+    priv was_muted: bool = false
+    /// The level of the microphone that is shown. It falls little by little.
+    priv bars: u64 = 0
+    /// Whether macOS is asking the user for the microphone.
+    pub asks: bool = false
+    /// Whether it goes on from another one, which didn't have the microphone.
+    pub is_second: bool = false
     /// The frame around a portion, which lets clicks through.
     priv edge: Option<Obj>
-    /// The window with the number, and its layer.
-    pub number: Option<(Obj, Obj)>
+    pub switches: Option<Switches>
     priv escape: Option<u64> = .None
 }
 
@@ -30,104 +46,179 @@ pub enum Step {
     Ended { why: Ending }
 }
 
-priv const NUMBER: Size = Size { w: 120.0, h: 120.0 }
+/// The seconds of the count.
+priv const COUNT: u64 = 3
+/// How often the level of the microphone is shown.
+priv const PULSE: u64 = 60_000_000
 
-pub fn Recording.open(cls: Obj, display: Display, area: Rect, path: str, recipe: Recipe) -> Recording needs { Mac, Screens, Desk, std.Unsafe } {
+pub fn Recording.open(cls: Obj, display: Display, area: Rect, path: str, recipe: Recipe, spanish: bool) -> Recording needs { Mac, Screens, Desk, std.Unsafe } {
     let now = std.perf.now_ns()
     // Around a whole display there is no room for a frame.
     let edge: Option<Obj> = if area == display.area { .None } else { .Some(red_edge(cls, area, display.scale)) }
-    let r = Recording { clock: Clock { began: now }, display, area, path: path.clone(), recipe, left: if recipe.counts { 3 } else { 0 }, next: .Some(now + TICK), edge, number: .None }
-    if r.left > 0 {
-        let middle = area.center()
-        let window = float(cls, Rect { x: middle.x - NUMBER.w / 2.0, y: middle.y - NUMBER.h / 2.0, w: NUMBER.w, h: NUMBER.h }.keep_in(display.area))
-        Desk.let_clicks_through(window, true)
-        let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
-        Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: NUMBER.w, h: NUMBER.h })
-        r.number = .Some((window, layer))
-        r.draw_number()
-    }
+    let r = Recording { clock: Clock { began: now }, display, area, path: path.clone(), recipe, left: COUNT, second: now + TICK, next: .Some(now), edge, switches: .Some(Switches.open(cls, display, area, spanish)) }
+    r.restart(now)
+    r.draw()
     r
 }
 
-/// While it counts, Escape cancels it. Later it belongs to the app that is recorded.
+/// Until it begins, Escape cancels it. Later it belongs to the app that is recorded.
 pub fn Recording.show(mut r: Recording) needs { Desk } {
     if r.edge is .Some(w) { Desk.show_quietly(w) }
-    if r.number is .Some((w, _)) {
-        r.escape = take_escape()
-        Desk.show_quietly(w)
+    if r.switches is .Some(s) {
+        if r.escape.is_none() { r.escape = take_escape() }
+        s.show()
     }
 }
 
-pub fn Recording.is_counting(r: Recording) -> bool { r.film.is_none() }
+/// Makes room for a question, and leaves it the keys.
+pub fn Recording.hide(mut r: Recording) needs { Desk } {
+    free_key(r.escape)
+    r.escape = .None
+    if r.switches is .Some(s) { s.hide() }
+}
 
-priv fn Recording.draw_number(r: Recording) needs { Mac, Desk, std.Unsafe } {
-    let .Some((_, layer)) = r.number else { return }
-    let area = Rect { x: 0.0, y: 0.0, w: NUMBER.w, h: NUMBER.h }
-    let .Some(c) = Canvas.open(area, r.display.scale, .None) else { return }
-    defer c.close()
-    c.fill(area, 28.0, BLACK, 0.72)
-    c.centered("${r.left}", area, digits_ink(72.0, 0.3, WHITE))
-    let .Some(picture) = c.picture() else { return }
-    defer Mac.release_cf(picture)
-    Desk.begin(Desk.transaction())
-    Desk.without_animation(Desk.transaction(), true)
-    Desk.set_contents(layer, .Some(picture))
-    Desk.commit(Desk.transaction())
+/// Counts from the start again.
+priv fn Recording.restart(mut r: Recording, now: u64) {
+    r.left = COUNT
+    r.second = now + TICK
+}
+
+/// Gives it the film that it will write, which begins to see and to hear. Says `false` when macOS doesn't let it.
+pub fn Recording.see(mut r: Recording, move film: Film) -> bool needs { Everything, std.Unsafe } {
+    r.film = .Some(move film)
+    let recipe = r.recipe
+    r.choose(recipe)
+}
+
+/// Takes what this recipe says from now on. Without the microphone it goes on when only that fails. Says `false` when macOS gives nothing at all.
+pub fn Recording.choose(mut r: Recording, recipe: Recipe) -> bool needs { Everything, std.Unsafe } {
+    r.recipe = recipe
+    r.ear = if recipe.voice { .Waits } else { .Off }
+    r.bars = 0
+    r.heard = false
+    r.draw()
+    let .Some(film) = std.mem.replace(mut r.film, .None) else { return false }
+    let sees = film.look(r.recipe)
+    if !sees && recipe.voice {
+        r.recipe.voice = false
+        r.ear = .Broken
+        sees = film.look(r.recipe)
+    }
+    r.film = .Some(move film)
+    r.since = std.perf.now_ns()
+    r.came = r.since
+    r.restart(r.since)
+    r.draw()
+    sees
+}
+
+/// Looks at what comes from the microphone.
+priv fn Recording.listen(mut r: Recording, film: Film, now: u64) needs { Screens, Films, std.Unsafe } {
+    if !r.recipe.voice { return }
+    let level = film.level()
+    if level is .Some(peak) {
+        r.came = now
+        if peak > NOTHING { r.heard = true }
+    }
+    let bars = bars_of(level ?? 0.0)
+    r.bars = if bars >= r.bars { bars } else { r.bars - 1 }
+    if r.ear != .Muted { r.ear = ear_now(now, r.since, r.came, r.heard) }
+}
+
+/// Shows the panel as it is now.
+priv fn Recording.draw(mut r: Recording) needs { Mac, Desk, std.Unsafe } {
+    let .Some(s) = std.mem.replace(mut r.switches, .None) else { return }
+    let count: Count = if !r.recipe.counts { .Waits } else if r.left == 0 { .Held } else { .Seconds { left: r.left } }
+    s.draw(SwitchLook { ear: r.ear, sound: r.recipe.sound, bars: r.bars, count })
+    r.switches = .Some(move s)
 }
 
 /// To be called when `next` is over, or when macOS says that the film ended.
 pub fn Recording.step(mut r: Recording, now: u64) -> Step needs { Everything, std.Unsafe } {
-    let .Some(film) = r.film else {
-        if r.left > 1 {
-            r.left -= 1
-            r.next = .Some(now + TICK)
-            r.draw_number()
-            return .Going
-        }
-        return .Begin
+    let .Some(film) = std.mem.replace(mut r.film, .None) else {
+        r.next = .Some(now + PULSE)
+        return .Going
     }
-    if film.tick() is .Some(code) { return .Ended { why: Ending.of(code) } }
-    if free_space(std.path.parent(r.path) ?? "/") is .Some(free) && free < RESERVE { return .Ended { why: .Full } }
-    r.next = if r.clock.paused.is_some() { .None } else { .Some(r.clock.next(now)) }
+    let ended = film.tick()
+    r.listen(film, now)
+    r.film = .Some(move film)
+    if ended is .Some(code) { return .Ended { why: Ending.of(code) } }
+    if r.rolls {
+        if free_space(std.path.parent(r.path) ?? "/") is .Some(free) && free < RESERVE { return .Ended { why: .Full } }
+        r.next = if r.clock.paused.is_some() { .None } else { .Some(r.clock.next(now)) }
+        return .Going
+    }
+    r.next = .Some(now + PULSE)
+    let held = r.asks
+    if std.mem.replace(mut r.switches, .None) is .Some(s) {
+        held = s.is_held() || held
+        r.switches = .Some(move s)
+    }
+    if held {
+        r.restart(now)
+        r.left = 0
+    } else if r.left == 0 { r.restart(now) } else if r.recipe.counts && now >= r.second {
+        if r.left == 1 { return .Begin }
+        r.left -= 1
+        r.second = now + TICK
+    }
+    r.draw()
     .Going
 }
 
-/// Takes the number away and starts the film. Says `false` when macOS or the disk don't let it.
-pub fn Recording.begin(mut r: Recording, teller_class: Obj) -> bool needs { Everything, std.Unsafe } {
-    r.hide_number()
-    r.film = Film.start(teller_class, r.display, r.area, r.path, r.recipe)
+/// Takes the panel away and starts to write. Says `false` when the disk doesn't let it.
+pub fn Recording.begin(mut r: Recording) -> bool needs { Everything, std.Unsafe } {
+    r.close_switches()
+    let .Some(film) = std.mem.replace(mut r.film, .None) else { return false }
+    r.rolls = film.write(r.path, r.recipe)
+    r.film = .Some(move film)
     let now = std.perf.now_ns()
     r.clock = Clock { began: now }
     r.next = .Some(now + TICK)
-    r.film.is_some()
+    r.rolls
 }
 
 /// Stops for a while, or goes on.
 pub fn Recording.turn(mut r: Recording) needs { Everything, std.Unsafe } {
-    let .Some(film) = r.film else { return }
+    if !r.rolls { return }
+    let .Some(film) = std.mem.replace(mut r.film, .None) else { return }
     let now = std.perf.now_ns()
     r.clock.turn(now)
     film.turn(r.clock.paused.is_some())
-    r.film = .Some(film)
+    r.film = .Some(move film)
+    r.came = now
     r.next = if r.clock.paused.is_some() { .None } else { .Some(r.clock.next(now)) }
 }
 
-/// Ends it, and says whether there is a movie.
-pub fn Recording.close(mut r: Recording) -> bool needs { Everything, std.Unsafe } {
-    r.hide_number()
-    let has = false
-    if r.film is .Some(film) { has = film.stop() }
-    r.film = .None
-    if r.edge is .Some(w) { Desk.hide(w, .None); Desk.release(w) }
-    r.edge = .None
-    has
+/// Mutes the microphone, or takes it again. It has to be on.
+pub fn Recording.mute(mut r: Recording) needs { Screens, Films, std.Unsafe } {
+    let .Some(film) = r.film else { return }
+    let on = r.ear != .Muted
+    film.mute(on)
+    if on { r.was_muted = true }
+    let now = std.perf.now_ns()
+    r.came = now
+    r.ear = if on { .Muted } else if r.heard { .Hears } else { .Waits }
 }
 
-priv fn Recording.hide_number(mut r: Recording) needs { Desk } {
+/// Ends it. Gives what there is to tell when there is a movie.
+pub fn Recording.close(mut r: Recording, why: Ending) -> Option<Story> needs { Everything, std.Unsafe } {
+    r.close_switches()
+    let story: Option<Story> = .None
+    if std.mem.replace(mut r.film, .None) is .Some(film) {
+        let silence = silence_of(r.recipe, film.loudest(), r.was_muted)
+        if film.stop() { story = .Some(Story { why, silence, is_second: r.is_second }) }
+    }
+    if r.edge is .Some(w) { Desk.hide(w, .None); Desk.release(w) }
+    r.edge = .None
+    story
+}
+
+priv fn Recording.close_switches(mut r: Recording) needs { Desk } {
     free_key(r.escape)
     r.escape = .None
-    if r.number is .Some((w, _)) { Desk.hide(w, .None); Desk.release(w) }
-    r.number = .None
+    if r.switches is .Some(s) { s.close() }
+    r.switches = .None
 }
 
 // What is said about it

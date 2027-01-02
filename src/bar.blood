@@ -33,15 +33,18 @@ pub fn bar_width() -> f64 {
     w
 }
 
-/// Where the bar goes: below the selection, above it when there is no room, and else inside of it. All of it is on the display with the lower right corner.
+/// Where the bar goes. All of it is on the display with the lower right corner.
 pub fn Session.bar(s: Session) -> Rect {
     let area = s.area()
-    let w = bar_width()
+    beside(area, Size { w: bar_width(), h: BAR_HEIGHT }, s.display_at(Point { x: area.right() - 1.0, y: area.bottom() - 1.0 }))
+}
+
+/// A place of this size at the lower right corner of a selection: below it, above it when there is no room, and else inside of it. All of it is in `home`.
+pub fn beside(area: Rect, size: Size, home: Rect) -> Rect {
     let below = area.bottom() + AWAY
-    let above = area.y - AWAY - BAR_HEIGHT
-    let home = s.display_at(Point { x: area.right() - 1.0, y: area.bottom() - 1.0 })
-    let y = if below + BAR_HEIGHT <= home.bottom() { below } else if above >= home.y { above } else { area.bottom() - AWAY - BAR_HEIGHT }
-    Rect { x: area.right() - w, y, w, h: BAR_HEIGHT }.keep_in(home)
+    let above = area.y - AWAY - size.h
+    let y = if below + size.h <= home.bottom() { below } else if above >= home.y { above } else { area.bottom() - AWAY - size.h }
+    Rect { x: area.right() - size.w, y, w: size.w, h: size.h }.keep_in(home)
 }
 
 /// Each button with its place on the screen.

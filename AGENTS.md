@@ -12,7 +12,10 @@ through `extern service`s.
 - `blood run shotato.rehearsal.main -- --film` records a window of its own, and nothing else, for what CI can't
   do: it needs the permission to see the screen. Never record the screen of the user to test: `roll` in the
   rehearsal is the only way to record there, and refuses anything but the window of the test.
-- Frames and sounds for tests are invented in `band.blood`, and need neither a screen nor a microphone.
+- Frames and sounds for tests are invented in `band.blood`, and need neither a screen nor a microphone. Never
+  turn the real microphone on to test, as whoever is beside the Mac would be heard.
+- All tracks of a film get something all the time, if only silence: the pieces of the file wait for all of
+  them, and without that nothing would be safe on the disk.
 - How loud the voice and the Mac are in a mix is decided in `balance.blood`, from figures. What was tried to
   choose them: voices 0 to 20 dB lower than music, speech and alerts, in quiet and noisy rooms.
 - What is being tried is in Labs, in the settings, and is off at first. Its settings have the names that

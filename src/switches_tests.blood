@@ -1,0 +1,25 @@
+namespace shotato
+
+test "the panel of a recording is on the display, beside what is selected" {
+    let home = Rect { x: -1200.0, y: 100.0, w: 1200.0, h: 900.0 }
+    for selection in [Rect { x: -1100.0, y: 150.0, w: 300.0, h: 200.0 }, Rect { x: -500.0, y: 800.0, w: 400.0, h: 190.0 }, home, Rect { x: -1200.0, y: 100.0, w: 20.0, h: 20.0 }] {
+        let s = switch_sheet(selection, home)
+        assert s.area.intersect(home) == s.area
+        if selection != home { assert s.area.intersect(selection).is_empty() }
+        let parts = [s.count, s.voice, s.sound, s.note, s.cancel, s.begin]
+        for i in 0..parts.len() {
+            assert parts[i].intersect(s.area) == parts[i]
+            for k in i + 1..parts.len() { assert parts[i].intersect(parts[k]).is_empty() }
+        }
+    }
+}
+
+test "the mouse and the keys do the same in the panel" {
+    let s = switch_sheet(Rect { x: 100.0, y: 100.0, w: 500.0, h: 300.0 }, Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 })
+    for (place, code, text, wish) in [(s.voice, 46u16, "m", SwitchWish.Voice), (s.sound, 1, "s", .Sound), (s.begin, RETURN, "\r", .Begin), (s.begin, ENTER, "", .Begin), (s.cancel, ESCAPE, "", .Cancel)] {
+        assert s.at(place.center()) == wish
+        assert switch_key(code, text, false) == wish
+    }
+    assert s.at(s.count.center()) == .Going
+    assert switch_key(13, "w", true) == .Cancel && switch_key(46, "m", true) == .Going && switch_key(0, "a", false) == .Going
+}

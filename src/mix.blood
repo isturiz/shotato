@@ -357,13 +357,15 @@ priv fn Mix.is_whole(m: Mix) -> bool needs { Mac, Screens, Desk, Films, Mixer } 
     same && is_near(length, m.length) && is_near(sound_end(new), sound_end(m.movie))
 }
 
+/// When it's over, in nanoseconds.
+pub fn Span.end(s: Span) -> i64 needs { Films } { nanoseconds(Moment { value: s.from, scale: s.from_scale, flags: s.from_flags, epoch: s.from_epoch }) + nanoseconds(Moment { value: s.long, scale: s.long_scale, flags: s.long_flags, epoch: s.long_epoch }) }
+
 /// When the last sound of a movie ends, in nanoseconds.
 priv fn sound_end(movie: Obj) -> u64 needs { Mac, Screens, Films, Mixer } {
     let tracks = Mixer.tracks(movie, ns("soun"))
     let end = 0i64
     for i in 0..Screens.count(tracks) {
-        let s = Mixer.span(Screens.at(tracks, i))
-        end = std.num.max(end, nanoseconds(Moment { value: s.from, scale: s.from_scale, flags: s.from_flags, epoch: s.from_epoch }) + nanoseconds(Moment { value: s.long, scale: s.long_scale, flags: s.long_flags, epoch: s.long_epoch }))
+        end = std.num.max(end, Mixer.span(Screens.at(tracks, i)).end())
     }
     std.num.max(end, 0).to_u64()
 }

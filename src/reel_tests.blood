@@ -56,3 +56,54 @@ test "only an end that nobody asked for is explained" {
         for e in [Ending.Asleep, .Full, .Stopped, .Cut] { assert e.note(spanish) is .Some(_) }
     }
 }
+
+test "a microphone hears, or it's said in time that it doesn't" {
+    let t = SEC * 100
+    // Just turned on.
+    assert ear_now(t, t, t, false) == .Waits
+    assert ear_now(t + SEC, t, t + SEC, false) == .Waits
+    assert ear_now(t + SEC, t, t + SEC, true) == .Hears
+    // Something comes from it, and it's only silence, as when it has a switch of its own.
+    assert ear_now(t + SEC * 3, t, t + SEC * 3, false) == .Deaf
+    // It was taken away, or it came back.
+    assert ear_now(t + SEC * 9, t, t + SEC * 6, true) == .Deaf
+    assert ear_now(t + SEC * 9, t, t + SEC * 9, true) == .Hears
+}
+
+test "the level goes from hardly heard to nearly cut off" {
+    assert bars_of(0.0) == 0 && bars_of(-1.0) == 0 && bars_of(0.0005) == 0
+    assert bars_of(1.0) == BARS && bars_of(0.5) == BARS
+    let last = 0u64
+    for peak in [0.0f32, 0.003, 0.01, 0.03, 0.1, 0.3, 1.0] {
+        assert bars_of(peak) >= last
+        last = bars_of(peak)
+    }
+    // Who speaks to a Mac as one does fills about half of it.
+    assert bars_of(0.05) >= 3 && bars_of(0.05) <= 6
+}
+
+test "it's said before, during and after when nobody will be heard" {
+    for spanish in [true, false] {
+        for ear in [Ear.Off, .Broken, .Deaf] { for sound in [true, false] {
+            assert SwitchLook { ear, sound, bars: 0, count: .Waits }.note(spanish).1
+            assert !ear.takes_voice()
+        } }
+        for ear in [Ear.Waits, .Hears] { assert !SwitchLook { ear, sound: false, bars: 0, count: .Waits }.note(spanish).1 && ear.takes_voice() }
+        for ear in [Ear.Off, .Broken, .Deaf, .Muted] { assert menu_note(ear, spanish) != menu_note(.Hears, spanish) }
+        for silence in [Silence.NoSound, .NoVoice, .Deaf, .Muted] { assert Story { why: .Asked, silence: .Some(silence) }.notes(spanish).len() == 1 }
+    }
+    let (mac, voice) = (Recipe { sound: true, ..FIRST_RECIPE }, Recipe { voice: true, ..FIRST_RECIPE })
+    assert silence_of(FIRST_RECIPE, 0.0, false) == .Some(.NoSound)
+    assert silence_of(mac, 0.0, false) == .Some(.NoVoice)
+    assert silence_of(voice, 0.0, false) == .Some(.Deaf)
+    assert silence_of(voice, 0.0, true) == .Some(.Muted)
+    assert silence_of(voice, 0.1, true) is .None
+}
+
+test "only what matters makes the panel stay" {
+    assert !Story { why: .Asked }.stays() && Story { why: .Asked }.notes(true).is_empty()
+    assert !Story { why: .Asked, silence: .Some(.NoSound) }.stays()
+    assert Story { why: .Asked, silence: .Some(.Deaf) }.stays()
+    assert Story { why: .Full }.stays() && Story { why: .Asked, is_apart: true }.stays()
+    assert Story { why: .Full, silence: .Some(.NoVoice), is_second: true }.notes(false).len() == 3
+}

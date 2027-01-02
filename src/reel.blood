@@ -102,3 +102,104 @@ pub fn Ending.note(e: Ending, spanish: bool) -> Option<str> {
         .Cut => .Some(if spanish { "Se cortó. Está guardada hasta ahí." } else { "It was cut short. It's saved up to there." })
     }
 }
+
+// What is heard
+
+/// What the microphone does for a recording.
+@derive(Copy, Eq, Show)
+pub enum Ear {
+    /// The user doesn't want it.
+    Off
+    /// The user wants it, and macOS doesn't give it.
+    Broken
+    /// It's on, and it's early to say more.
+    Waits
+    Hears
+    /// It's on, and nothing comes from it, as when it has a switch of its own.
+    Deaf
+    Muted
+}
+
+/// Whether its switch is on.
+pub fn Ear.is_on(e: Ear) -> bool { e != .Off && e != .Broken }
+
+/// Whether a voice gets to the movie now, as far as it's known.
+pub fn Ear.takes_voice(e: Ear) -> bool { e == .Hears || e == .Waits }
+
+/// Below this peak nothing is heard, not even the noise of a room.
+pub const NOTHING: f32 = 0.0001
+
+/// How long nothing may come from a microphone before it's said.
+priv const PATIENCE: u64 = TICK * 2
+
+/// What a microphone does that is on since `since`, gave something for the last time at `came`, and was `heard` at some time.
+pub fn ear_now(now: u64, since: u64, came: u64, heard: bool) -> Ear {
+    let quiet_for = now - std.num.min(std.num.max(since, came), now)
+    if quiet_for > PATIENCE { .Deaf } else if heard { .Hears } else if now > since + PATIENCE { .Deaf } else { .Waits }
+}
+
+/// The steps in which the level of the microphone is shown.
+pub const BARS: u64 = 8
+
+/// How many of them a peak fills, from one that is hardly heard to one that is nearly cut off.
+pub fn bars_of(peak: f32) -> u64 {
+    if peak <= 0.0 { return 0 }
+    let part = (peak.to_f64().log10() * 20.0 + 54.0) / 48.0
+    std.num.clamp((part * BARS.to_f64()).ceil(), 0.0, BARS.to_f64()).to_u64()
+}
+
+/// What the menu says of the voice while it records.
+pub fn menu_note(ear: Ear, spanish: bool) -> str {
+    match ear {
+        .Off => if spanish { "Sin voz: el micrófono está apagado" } else { "No Voice: The Microphone Is Off" }
+        .Broken => if spanish { "Sin voz: macOS no da el micrófono" } else { "No Voice: macOS Doesn't Give the Microphone" }
+        .Deaf => if spanish { "Sin voz: el micrófono no da sonido" } else { "No Voice: The Microphone Gives No Sound" }
+        .Muted => if spanish { "Sin voz: el micrófono está silenciado" } else { "No Voice: The Microphone Is Muted" }
+        .Hears | .Waits => if spanish { "Se graba tu voz" } else { "Your Voice Is Recorded" }
+    }
+}
+
+/// Why nobody is heard in a recording.
+@derive(Copy, Eq, Show)
+pub enum Silence {
+    /// Nothing was wanted, or only the sound of the Mac.
+    NoSound
+    NoVoice
+    /// The microphone was on.
+    Deaf
+    Muted
+}
+
+/// What is missing in a recording whose microphone was at most this loud. `None` when somebody can be heard.
+pub fn silence_of(recipe: Recipe, loudest: f32, was_muted: bool) -> Option<Silence> {
+    if !recipe.voice { return .Some(if recipe.sound { .NoVoice } else { .NoSound }) }
+    if loudest > NOTHING { .None } else { .Some(if was_muted { .Muted } else { .Deaf }) }
+}
+
+/// What there is to tell of a recording when it's over.
+@derive(Copy, Eq, Show)
+pub struct Story {
+    pub why: Ending
+    pub silence: Option<Silence> = .None
+    /// It went on in another movie, with the microphone.
+    pub is_second: bool = false
+    /// Its sounds should be in one track, and couldn't.
+    pub is_apart: bool = false
+}
+
+pub fn Story.notes(s: Story, spanish: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.why.note(spanish) is .Some(why) { out.push(why.clone()) }
+    if s.silence is .Some(silence) { out.push(match silence {
+        .NoSound => if spanish { "Sin sonido: el micrófono estaba apagado." } else { "No sound: the microphone was off." }
+        .NoVoice => if spanish { "Sin voz: el micrófono estaba apagado." } else { "No voice: the microphone was off." }
+        .Deaf => if spanish { "Sin voz: el micrófono no dio sonido." } else { "No voice: the microphone gave no sound." }
+        .Muted => if spanish { "Sin voz: el micrófono estuvo silenciado." } else { "No voice: the microphone was muted." }
+    }) }
+    if s.is_second { out.push(if spanish { "La primera parte está en otro vídeo." } else { "The first part is in another movie." }) }
+    if s.is_apart { out.push(if spanish { "No se pudo juntar el sonido: sigue en dos pistas." } else { "The sounds couldn't be joined: it has two tracks." }) }
+    out
+}
+
+/// Whether the user has to see it, so that it doesn't go away by itself. Who never wants a voice isn't asked to close it each time.
+pub fn Story.stays(s: Story) -> bool { s.why != .Asked || s.is_apart || s.silence == .Some(.Deaf) }

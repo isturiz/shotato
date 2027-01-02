@@ -46,7 +46,7 @@ pub struct Take {
     pub layer: Obj
     /// Where the mouse was pressed.
     priv pressed: Option<Point> = .None
-    /// When it goes away. One with something to say stays until it's closed.
+    /// When it goes away. One that says something that matters stays until it's closed.
     pub until: Option<u64>
     priv spanish: bool
 }
@@ -55,14 +55,15 @@ pub struct Take {
 priv const STAYS: u64 = 20_000_000_000
 
 /// A file that is played. `None` when macOS can't play it.
-pub fn Take.open(cls: Obj, display: Display, path: str, move notes: Vec<str>, spanish: bool) -> Option<Take> needs { Everything, std.Unsafe } {
+pub fn Take.open(cls: Obj, display: Display, path: str, story: Story, spanish: bool) -> Option<Take> needs { Everything, std.Unsafe } {
     let .Some((length, picture)) = look_into(path) else { return .None }
+    let notes = story.notes(spanish)
     let sheet = take_sheet(display.room(), notes.len())
     let window = float(cls, sheet.area)
     Desk.set_moves(window, true)
     let layer = new_layer(Desk.layer(Desk.content(window)), display.scale)
     Desk.set_frame(layer, Rect { x: 0.0, y: 0.0, w: sheet.area.w, h: sheet.area.h })
-    let until: Option<u64> = if notes.is_empty() { .Some(std.perf.now_ns() + STAYS) } else { .None }
+    let until: Option<u64> = if story.stays() { .None } else { .Some(std.perf.now_ns() + STAYS) }
     let t = Take { path: path.clone(), length, bytes: file_size(path), picture, notes, sheet, display, window, layer, until, spanish }
     t.draw()
     .Some(t)

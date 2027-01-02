@@ -25,7 +25,7 @@ priv struct State {
     recording: Option<Recording> = .None
     /// The recording whose sounds are being joined, and those that wait for it.
     joining: Option<Joining> = .None
-    to_join: Vec<(str, Ending)> = []
+    to_join: Vec<(str, Story)> = []
     /// The last recording, while it's shown.
     take: Option<Take> = .None
     preferences: Option<Preferences> = .None
@@ -157,7 +157,7 @@ priv fn turn(mut s: State) -> bool needs { Running } {
         s.obey(command)
         return true
     }
-    if !s.hear_keys(e) && !s.hear_capture(e) && !s.hear_past(e) && !s.hear_scroll(e) && !s.hear_take(e) && !s.hear_pins(e) { Desk.send(app(), e) }
+    if !s.hear_keys(e) && !s.hear_capture(e) && !s.hear_past(e) && !s.hear_scroll(e) && !s.hear_switches(e) && !s.hear_take(e) && !s.hear_pins(e) { Desk.send(app(), e) }
     true
 }
 
@@ -167,7 +167,9 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Finish => { s.finish_scroll(); return }
         .PinCopy | .PinSave | .PinClose | .PinCloseAll => { s.obey_pin(command); return }
         .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts => { s.change(command); return }
-        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds | .Voice => { s.change(command); return }
+        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds => { s.change(command); return }
+        .Voice => { s.hear_answer(); return }
+        .Mute => { s.mute_recording(); return }
         .Pause => { s.turn_recording(); return }
         .Drop => { s.drop_recording(); return }
         .FilmEnded => { s.step_recording(); return }
@@ -176,8 +178,8 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Record => if s.recording.is_some() { s.end_recording(.Asked); return }
         _ => {}
     }
-    // Nothing covers the count to three.
-    if s.recording is .Some(r) && r.is_counting() { return }
+    // Nothing covers a recording that is about to begin.
+    if s.recording is .Some(r) && !r.rolls { return }
     // The shortcut to scroll ends it too. Nothing else begins until what is open ends.
     if s.scroll.is_some() {
         if command == .Scroll { s.finish_scroll() }
@@ -195,7 +197,7 @@ priv fn State.obey(mut s: State, command: Command) needs { Running } {
         .Last => s.begin(.Picture, .Last)
         .Scroll => s.begin(.Scroll, .Nothing)
         .Words => s.begin(.Words, .Nothing)
-        .Record => if !s.settings.recipe.voice || hearing(s.spanish) != .Waits { s.begin(.Record, .Nothing) }
+        .Record => s.begin(.Record, .Nothing)
         .Past => s.open_past()
         .EmptyPast => s.empty_past()
         .Allow => s.explain_blindness()
@@ -230,7 +232,7 @@ priv fn State.change(mut s: State, command: Command) needs { Running } {
         .FilmSound => { s.settings.recipe.sound = !s.settings.recipe.sound }
         .FilmCount => { s.settings.recipe.counts = !s.settings.recipe.counts }
         .JoinSounds => { s.settings.joins_sounds = !s.settings.joins_sounds }
-        .FilmVoice => { s.settings.recipe.voice = !s.settings.recipe.voice && hearing(s.spanish) == .Hears }
+        .FilmVoice => { s.settings.recipe.voice = !s.settings.recipe.voice && s.may_hear() }
         .Voice => { s.settings.recipe.voice = microphone() is .Allowed }
         _ => {}
     }
@@ -325,7 +327,7 @@ priv fn State.begin(mut s: State, purpose: Purpose, selected: Selected) needs { 
 
 /// Escape: ends the text that is being typed, or else what is open.
 priv fn State.cancel(mut s: State) needs { Running } {
-    if s.recording is .Some(r) && r.is_counting() { s.end_recording(.Asked); return }
+    if s.recording is .Some(r) && !r.rolls { s.end_recording(.Asked); return }
     s.close_past()
     if std.mem.replace(mut s.scroll, .None) is .Some(scroll) { scroll.close() }
     let .Some(o) = std.mem.replace(mut s.capture, .None) else { return }
@@ -469,21 +471,22 @@ priv fn State.hear_scroll(mut s: State, event: Obj) -> bool needs { Running } {
 
 // Recordings
 
-/// What the microphone can be used for.
-@derive(Copy, Eq, Show)
-priv enum Hearing { Hears, GoesOn, Waits }
-
-/// Whether the microphone can be used. When macOS hasn't asked the user yet, it does, and the answer comes as `Voice`.
-priv fn hearing(spanish: bool) -> Hearing needs { Running } {
+/// Whether the microphone can be used, for the settings. When macOS hasn't asked the user yet, it does, and the answer comes as `Voice`.
+priv fn State.may_hear(s: State) -> bool needs { Running } {
     match microphone() {
-        .Allowed => .Hears
-        .Unasked => { ask_for_microphone(); .Waits }
-        .Denied => {
-            let answer = deafness(spanish).ask()
-            if answer == 0 && !open_privacy("Privacy_Microphone") { Desk.beep() }
-            if answer == 1 { .GoesOn } else { .Waits }
-        }
+        .Allowed => return true
+        .Unasked => ask_for_microphone()
+        .Denied => if deafness(s.spanish).ask() == 0 && !open_privacy("Privacy_Microphone") { Desk.beep() }
     }
+    false
+}
+
+/// What the user chose in the panel of a recording is also what the settings say, and what the next one begins with.
+priv fn State.remember_sounds(mut s: State, sound: bool, voice: bool) needs { Running } {
+    s.settings.recipe.sound = sound
+    s.settings.recipe.voice = voice
+    s.settings.save(own_store())
+    if s.preferences is .Some(p) { p.refresh(s.settings, []) }
 }
 
 priv fn State.begin_recording(mut s: State, selection: Rect) needs { Running } {
@@ -498,39 +501,132 @@ priv fn State.begin_recording(mut s: State, selection: Rect) needs { Running } {
         return
     }
     s.remember_area(area)
-    let recipe = s.settings.recipe
-    recipe.voice = recipe.voice && microphone() is .Allowed
-    let r = Recording.open(s.window_class, all[i], area, path, recipe)
+    // macOS may have taken the microphone away since the last time.
+    let asks = s.settings.recipe.voice && microphone() != .Allowed
+    let r = Recording.open(s.window_class, all[i], area, path, Recipe { voice: s.settings.recipe.voice && !asks, ..s.settings.recipe }, s.spanish)
     r.show()
-    let counts = r.left > 0
+    let ok = if Film.open(s.teller_class, all[i], area) is .Some(film) { r.see(move film) } else { false }
     s.recording = .Some(move r)
     s.show_recording()
-    if !counts { s.roll() }
+    if !ok { s.give_up() } else if asks { s.turn_voice() }
+}
+
+/// What can't begin goes away, and says so.
+priv fn State.give_up(mut s: State) needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    let folder = (std.path.parent(r.path) ?? "/").clone()
+    let _ = r.close(.Stopped)
+    s.show_recording()
+    let _ = unstarted(folder, .Stopped, s.spanish).ask()
+}
+
+/// Gives an event to the panel of a recording that is about to begin. Says `false` when it isn't for it.
+priv fn State.hear_switches(mut s: State, event: Obj) -> bool needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return false }
+    let wish: Option<SwitchWish> = .None
+    if std.mem.replace(mut r.switches, .None) is .Some(switches) {
+        wish = switches.hear(event)
+        r.switches = .Some(move switches)
+    }
+    let recipe = r.recipe
+    s.recording = .Some(move r)
+    let .Some(w) = wish else { return false }
+    match w {
+        .Going => {}
+        .Voice => s.turn_voice()
+        .Sound => {
+            // A microphone that macOS doesn't give stays as it was wanted.
+            s.remember_sounds(!recipe.sound, s.settings.recipe.voice)
+            s.choose_sounds(Recipe { sound: !recipe.sound, ..recipe })
+        }
+        .Begin => s.roll()
+        .Cancel => s.end_recording(.Asked)
+    }
+    true
+}
+
+priv fn State.choose_sounds(mut s: State, recipe: Recipe) needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    let ok = r.choose(recipe)
+    s.recording = .Some(move r)
+    s.show_recording()
+    if !ok { s.give_up() }
+}
+
+/// Turns the microphone on or off in the panel. macOS asks the user the first time, and there is no count meanwhile.
+priv fn State.turn_voice(mut s: State) needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    let recipe = r.recipe
+    let off = recipe.voice
+    let access = microphone()
+    if !off && access == .Unasked {
+        // The question would be below the panel.
+        r.hide()
+        r.asks = true
+        s.recording = .Some(move r)
+        ask_for_microphone()
+        return
+    }
+    s.recording = .Some(move r)
+    if !off && access == .Denied { s.explain_deafness(); return }
+    s.remember_sounds(recipe.sound, !off)
+    s.choose_sounds(Recipe { voice: !off, ..recipe })
+}
+
+/// The user has told macOS whether Shotato may use the microphone.
+priv fn State.hear_answer(mut s: State) needs { Running } {
+    let asked = if s.recording is .Some(r) { r.asks } else { false }
+    if !asked {
+        s.settings.recipe.voice = microphone() == .Allowed
+        s.stop_waiting()
+        return
+    }
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    r.asks = false
+    let rolls = r.rolls
+    if !rolls { r.show() }
+    s.recording = .Some(move r)
+    if rolls { s.mute_recording() } else if microphone() == .Allowed { s.turn_voice() } else { s.explain_deafness() }
+}
+
+/// Says how to give the microphone to Shotato, and goes on without it or not at all.
+priv fn State.explain_deafness(mut s: State) needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    r.hide()
+    let answer = deafness(s.spanish).ask()
+    if answer == 1 { r.show() }
+    let recipe = r.recipe
+    s.recording = .Some(move r)
+    if answer == 1 {
+        s.remember_sounds(recipe.sound, false)
+        s.choose_sounds(Recipe { voice: false, ..recipe })
+        return
+    }
+    s.end_recording(.Asked)
+    if answer == 0 && !open_privacy("Privacy_Microphone") { Desk.beep() }
 }
 
 /// The count is over.
 priv fn State.roll(mut s: State) needs { Running } {
     let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
-    if r.begin(s.teller_class) {
-        save_film(r.path, own_store())
-        s.recording = .Some(move r)
-        s.show_recording()
-        return
-    }
-    let folder = (std.path.parent(r.path) ?? "/").clone()
-    let _ = r.close()
-    s.show_recording()
-    let _ = unstarted(folder, .Stopped, s.spanish).ask()
+    let ok = r.begin()
+    if ok { save_film(r.path, own_store()) }
+    s.recording = .Some(move r)
+    if ok { s.show_recording() } else { s.give_up() }
 }
 
 priv fn State.step_recording(mut s: State) needs { Running } {
     let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    let before = (r.ear, r.left)
     let step = r.step(std.perf.now_ns())
+    let changed = before != (r.ear, r.left)
+    let rolls = r.rolls
     s.recording = .Some(move r)
     match step {
-        .Going => s.show_time()
+        // The level moves many times each second, and the menu bar doesn't.
+        .Going => if changed { s.show_recording() } else if rolls { s.show_time() }
         .Begin => s.roll()
-        .Ended { why } => s.end_recording(why)
+        .Ended { why } => if rolls { s.end_recording(why) } else { s.give_up() }
     }
 }
 
@@ -542,24 +638,57 @@ priv fn State.turn_recording(mut s: State) needs { Running } {
     s.show_recording()
 }
 
-/// Ends the recording and shows its file, which is already where it stays. During the count there is none yet.
+/// Mutes the microphone or takes it again, only for this recording. One without it goes on in another movie, as a track can't begin in the middle of one that is safe on the disk all the time.
+priv fn State.mute_recording(mut s: State) needs { Running } {
+    let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
+    if !r.rolls || r.recipe.voice {
+        if r.rolls { r.mute() }
+        s.recording = .Some(move r)
+        s.show_recording()
+        return
+    }
+    let access = microphone()
+    if access == .Unasked { r.asks = true }
+    let (display, area, recipe) = (r.display, r.area, r.recipe)
+    s.recording = .Some(move r)
+    if access == .Unasked { ask_for_microphone(); return }
+    if access == .Denied {
+        if deafness(s.spanish).ask() == 0 && !open_privacy("Privacy_Microphone") { Desk.beep() }
+        return
+    }
+    s.remember_sounds(recipe.sound, true)
+    let .Some(first) = std.mem.replace(mut s.recording, .None) else { return }
+    let first_path = first.path.clone()
+    let story = first.close(.Asked)
+    save_film("", own_store())
+    let second = Recording.open(s.window_class, display, area, path_for(name_now(), "mp4", s.settings.folder), Recipe { voice: true, ..recipe }, s.spanish)
+    second.is_second = true
+    second.show()
+    let ok = if Film.open(s.teller_class, display, area) is .Some(film) { second.see(move film) } else { false }
+    s.recording = .Some(move second)
+    if ok { s.roll(); return }
+    s.give_up()
+    if story is .Some(told) { s.hand_over(first_path, told) }
+}
+
+/// Ends the recording and shows its file, which is already where it stays. Before it begins there is none yet.
 priv fn State.end_recording(mut s: State, why: Ending) needs { Running } {
     let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
     let path = r.path.clone()
-    let counted = r.is_counting()
-    let has = r.close()
+    let rolled = r.rolls
+    let story = r.close(why)
     s.show_recording()
-    if counted { return }
+    if !rolled { return }
     save_film("", own_store())
-    if !has { Desk.beep(); return }
+    let .Some(told) = story else { Desk.beep(); return }
     s.play(.Filmed)
-    s.hand_over(path, why)
+    s.hand_over(path, told)
 }
 
 /// A recording whose sounds are being joined.
 priv struct Joining {
     mix: Mix
-    why: Ending
+    story: Story
     /// When it goes on.
     next: u64
     /// When to show that it takes its time.
@@ -573,14 +702,14 @@ priv const NOTICED: u64 = 700_000_000
 priv const SHIFT_LENGTH: u64 = 8_000_000
 
 /// Shows a finished recording, and before that joins its sounds if the user wants it.
-priv fn State.hand_over(mut s: State, path: str, why: Ending) needs { Running } {
+priv fn State.hand_over(mut s: State, path: str, story: Story) needs { Running } {
     if !s.settings.joins_sounds || !has_two_sounds(path) {
-        if !s.show_take(path, why, true) { Desk.beep() }
+        if !s.show_take(path, story) { Desk.beep() }
         return
     }
-    if s.joining.is_some() { s.to_join.push((path.clone(), why)); return }
+    if s.joining.is_some() { s.to_join.push((path.clone(), story)); return }
     let now = std.perf.now_ns()
-    if Mix.open(path, s.spanish) is .Some(mix) { s.joining = .Some(Joining { mix, why, next: now, notice: now + NOTICED }) } else { let _ = s.show_take(path, why, false) }
+    if Mix.open(path, s.spanish) is .Some(mix) { s.joining = .Some(Joining { mix, story, next: now, notice: now + NOTICED }) } else { let _ = s.show_take(path, Story { is_apart: true, ..story }) }
 }
 
 /// Goes on with the sounds for a moment.
@@ -592,24 +721,24 @@ priv fn State.join_sounds(mut s: State, now: u64) needs { Running } {
         j.next = if step == .Waiting { now + SHIFT_LENGTH } else { now }
         if now >= j.notice && !j.shown {
             j.shown = true
-            let _ = s.show_take(path, j.why, true)
+            let _ = s.show_take(path, j.story)
         }
         if s.take is .Some(_) { s.show_progress(path, j.mix.percent()) }
         s.joining = .Some(move j)
         return
     }
-    let why = j.why
+    let story = j.story
     // Closed by the user, it doesn't come back, unless something went wrong.
     let wanted = !j.shown || (if s.take is .Some(t) { t.path == path } else { false })
     // If it can't go there, it stays beside the new one.
     if step == .Done { let _ = trash(j.mix.old_path()) }
     j.mix.end()
     // A recording that the user has taken away meanwhile isn't missed.
-    if (wanted || step == .Failed) && file_size(path) > 0 && !s.show_take(path, why, step == .Done) { Desk.beep() }
+    if (wanted || step == .Failed) && file_size(path) > 0 && !s.show_take(path, Story { is_apart: step != .Done, ..story }) { Desk.beep() }
     if s.to_join.is_empty() { return }
-    let (next, its_end) = s.to_join[0].clone()
+    let (next, its_story) = s.to_join[0].clone()
     s.to_join = [s.to_join[i].clone() for i in 1..s.to_join.len()]
-    s.hand_over(next, its_end)
+    s.hand_over(next, its_story)
 }
 
 priv fn State.show_progress(mut s: State, path: str, percent: u64) needs { Mac, Desk, std.Unsafe } {
@@ -620,11 +749,11 @@ priv fn State.show_progress(mut s: State, path: str, percent: u64) needs { Mac, 
 
 /// Throws the recording away. It goes on while the user thinks about it.
 priv fn State.drop_recording(mut s: State) needs { Running } {
-    let long: Option<u64> = if s.recording is .Some(r) && !r.is_counting() { .Some(r.clock.elapsed(std.perf.now_ns())) } else { .None }
+    let long: Option<u64> = if s.recording is .Some(r) && r.rolls { .Some(r.clock.elapsed(std.perf.now_ns())) } else { .None }
     if long is .Some(ns) && ns >= LONG && sure_to_drop(length_text(ns), s.spanish).ask() == 0 { return }
     let .Some(r) = std.mem.replace(mut s.recording, .None) else { return }
     let path = r.path.clone()
-    let has = r.close()
+    let has = r.close(.Asked).is_some()
     s.show_recording()
     save_film("", own_store())
     if has { if trash(path) { s.play(.Removed) } else { Desk.beep() } }
@@ -632,25 +761,22 @@ priv fn State.drop_recording(mut s: State) needs { Running } {
 
 /// The icon and the menu, as the recording is now.
 priv fn State.show_recording(s: State) needs { Mac, Desk, std.Unsafe } {
-    let paused: Option<bool> = if s.recording is .Some(r) { .Some(r.clock.paused.is_some()) } else { .None }
-    s.bar.show_film(paused)
+    let state: Filmed = if s.recording is .Some(r) { if r.rolls { .Rolls { paused: r.clock.paused.is_some(), ear: r.ear } } else { .Begins { ear: r.ear } } } else { .Not }
+    s.bar.show_film(state)
     s.show_time()
 }
 
 priv fn State.show_time(s: State) needs { Mac, Desk } {
     let .Some(r) = s.recording else { s.bar.show_time(""); return }
-    let time = if r.is_counting() { "${r.left}" } else { length_text(r.clock.elapsed(std.perf.now_ns())) }
+    let time = if !r.rolls { if r.recipe.counts && r.left > 0 { "${r.left}" } else { "" } } else { length_text(r.clock.elapsed(std.perf.now_ns())) }
     s.bar.show_time(if r.clock.paused.is_some() { "❙❙ $time" } else { time })
 }
 
-/// Shows the file of a recording, on the display with the pointer, and says so when its sounds couldn't be `joined`. Gives `false` when it can't be played.
-priv fn State.show_take(mut s: State, path: str, why: Ending, joined: bool) -> bool needs { Running } {
+/// Shows the file of a recording, on the display with the pointer. Says `false` when it can't be played.
+priv fn State.show_take(mut s: State, path: str, story: Story) -> bool needs { Running } {
     s.close_take()
     let .Some(display) = pointed_display() else { return false }
-    let notes: Vec<str> = []
-    if why.note(s.spanish) is .Some(text) { notes.push(text.clone()) }
-    if !joined { notes.push(if s.spanish { "No se pudo juntar el sonido: sigue en dos pistas." } else { "The sounds couldn't be joined: it has two tracks." }) }
-    let .Some(t) = Take.open(s.window_class, display, path, move notes, s.spanish) else { return false }
+    let .Some(t) = Take.open(s.window_class, display, path, story, s.spanish) else { return false }
     t.show()
     s.take = .Some(move t)
     true
@@ -679,7 +805,7 @@ priv fn State.hear_take(mut s: State, event: Obj) -> bool needs { Running } {
 priv fn State.find_lost_film(mut s: State) needs { Running } {
     let .Some(path) = lost_film(own_store()) else { return }
     save_film("", own_store())
-    if file_size(path) > 0 { s.hand_over(path, .Cut) }
+    if file_size(path) > 0 { s.hand_over(path, Story { why: .Cut }) }
 }
 
 // Pinned pictures
@@ -821,8 +947,8 @@ pub struct BarMenu {
     pub lines: Vec<(Command, Obj)>
     /// What is there only while Shotato can't see the screen.
     pub blind: [Obj; 2]
-    /// To stop for a while and to throw away, only while it records.
-    pub film: [Obj; 2]
+    /// Only while it records: what it hears, and then to mute it, to stop for a while and to throw it away.
+    pub film: [Obj; 4]
     priv spanish: bool
 }
 
@@ -833,13 +959,24 @@ priv fn BarMenu.show_face(b: BarMenu, face: Face) needs { Mac, Desk, std.Unsafe 
     }
 }
 
-/// Shows the menu of a recording, `paused` or not, or the one without it.
-pub fn BarMenu.show_film(b: BarMenu, paused: Option<bool>) needs { Mac, Desk, std.Unsafe } {
-    for line in b.film { Desk.set_hidden(line, paused.is_none()) }
-    let (stop, pause) = if b.spanish { ("Detener la grabación", "Pausar la grabación") } else { ("Stop Recording", "Pause Recording") }
-    for (c, line) in b.lines { if c == .Record { Desk.set_title(line, ns(if paused.is_some() { stop } else { c.title(b.spanish) })) } }
-    Desk.set_title(b.film[0], ns(if paused == .Some(true) { if b.spanish { "Seguir grabando" } else { "Resume Recording" } } else { pause }))
-    b.show_face(if paused.is_some() { .Filming } else { .Calm })
+/// What the menu bar knows of a recording.
+@derive(Copy, Eq, Show)
+pub enum Filmed { Not, Begins { ear: Ear }, Rolls { paused: bool, ear: Ear } }
+
+/// Shows the icon and the menu of a recording, or those without it.
+pub fn BarMenu.show_film(b: BarMenu, state: Filmed) needs { Mac, Desk, std.Unsafe } {
+    let stop = if b.spanish { "Detener la grabación" } else { "Stop Recording" }
+    for (c, line) in b.lines { if c == .Record { Desk.set_title(line, ns(if state == .Not { c.title(b.spanish) } else { stop })) } }
+    for i in 0..b.film.len() { Desk.set_hidden(b.film[i], !(state is .Rolls { .. })) }
+    let ear: Ear = match state { .Not => .Off, .Begins { ear } => ear, .Rolls { ear, .. } => ear }
+    if b.button is .Some(button) { Desk.set_tip(button, ns(if state == .Not { "Shotato" } else { menu_note(ear, b.spanish) })) }
+    b.show_face(if state == .Not { .Calm } else { .Filming { voice: ear.takes_voice() } })
+    let .Rolls { paused, .. } = state else { return }
+    Desk.set_title(b.film[0], ns(menu_note(ear, b.spanish)))
+    let mute = if ear == .Muted { if b.spanish { "Volver a oír el micrófono" } else { "Unmute Microphone" } } else if ear.is_on() { if b.spanish { "Silenciar el micrófono" } else { "Mute Microphone" } } else { if b.spanish { "Seguir con micrófono en otro vídeo" } else { "Go On with Microphone in Another Movie" } }
+    Desk.set_title(b.film[1], ns(mute))
+    let pause = if paused { if b.spanish { "Seguir grabando" } else { "Resume Recording" } } else { if b.spanish { "Pausar la grabación" } else { "Pause Recording" } }
+    Desk.set_title(b.film[2], ns(pause))
 }
 
 /// Writes the time of a recording beside the icon, or nothing.
@@ -871,6 +1008,12 @@ pub fn BarMenu.fill(menu: Obj, button: Option<Obj>, h: Hearer, spanish: bool) ->
     let film: Vec<Obj> = []
     for c in SHORTCUTS {
         if c == .Past {
+            // One that nobody answers to only says something.
+            let says = Desk.init_line(Desk.alloc(Desk.line_class()), ns(""), Desk.selector(c"shotatoSays:"), ns(""))
+            Desk.add_line(menu, says)
+            Desk.release(says)
+            film.push(says)
+            film.push(add_command(menu, h, .Mute, "", ""))
             film.push(add_command(menu, h, .Pause, "", ""))
             film.push(add_command(menu, h, .Drop, Command.Drop.title(spanish), ""))
         }
@@ -882,13 +1025,13 @@ pub fn BarMenu.fill(menu: Obj, button: Option<Obj>, h: Hearer, spanish: bool) ->
     let _ = add_command(menu, h, .About, Command.About.title(spanish), "")
     Desk.add_line(menu, Desk.separator(Desk.line_class()))
     let _ = add_command(menu, h, .Quit, Command.Quit.title(spanish), "")
-    let bar = BarMenu { button, lines, blind: [allow, under], film: [film[0], film[1]], spanish }
+    let bar = BarMenu { button, lines, blind: [allow, under], film: [film[0], film[1], film[2], film[3]], spanish }
     if button is .Some(b) {
         // The time is at the right of the icon, and doesn't tremble.
         Desk.set_image_place(b, 2)
         Desk.set_font(b, Mac.digits_font(Mac.font_class(), 13.0, 0.0))
     }
-    bar.show_film(.None)
+    bar.show_film(.Not)
     bar.show_blind(false)
     bar
 }
@@ -949,6 +1092,6 @@ pub fn Command.title(c: Command, spanish: bool) -> str {
         .PinClose => if spanish { "Cerrar" } else { "Close" }
         .PinCloseAll => if spanish { "Cerrar todas las fijadas" } else { "Close All Pinned" }
         .EmptyPast | .OpenAtLogin | .KeepHistory | .RememberHand | .PlaySounds | .ChooseFolder | .SystemFolder | .FirstShortcuts => ""
-        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds | .Pause | .Cancel | .Finish | .Voice | .Sleep | .FilmEnded | .Dropped => ""
+        .FilmPointer | .FilmClicks | .FilmMenuBar | .FilmSound | .FilmVoice | .FilmCount | .JoinSounds | .Pause | .Mute | .Cancel | .Finish | .Voice | .Sleep | .FilmEnded | .Dropped => ""
     }
 }

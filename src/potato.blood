@@ -25,29 +25,32 @@ pub enum Face {
     Calm
     /// Crossed out, while it can't see the screen.
     Blind
-    /// Red, while it records.
-    Filming
+    /// Red, while it records, and beside it whether it takes the voice.
+    Filming { voice: bool }
 }
 
 /// A potato in one color with holes for eyes, as macOS wants icons in the menu bar.
 pub fn menu_icon(face: Face) -> Option<Obj> needs { Mac, Desk, std.Unsafe } {
     let .Some(picture) = menu_picture(face) else { return .None }
     defer Mac.release_cf(picture)
-    let image = Desk.image_from(Desk.alloc(Mac.image_class()), picture, MENU_ICON.size())
+    let image = Desk.image_from(Desk.alloc(Mac.image_class()), picture, face.area().size())
     // macOS gives its own color to the others.
-    Desk.set_template(image, face != .Filming)
+    Desk.set_template(image, face is .Calm | .Blind)
     .Some(image)
 }
 
 priv const MENU_ICON: Rect = Rect { x: 0.0, y: 0.0, w: 20.0, h: 18.0 }
 
+pub fn Face.area(f: Face) -> Rect { if f is .Filming { .. } { Rect { w: 36.0, ..MENU_ICON } } else { MENU_ICON } }
+
 /// The picture in that icon. Whoever asks releases it.
 pub fn menu_picture(face: Face) -> Option<Obj> needs { Mac, std.Unsafe } {
     let area = MENU_ICON
-    let .Some(c) = Canvas.open(area, 2.0, .None) else { return .None }
+    let .Some(c) = Canvas.open(face.area(), 2.0, .None) else { return .None }
     defer c.close()
-    c.polygon(potato_outline(area.center(), 19.0), if face == .Filming { PAINTS[0] } else { BLACK }, 1.0)
+    c.polygon(potato_outline(area.center(), 19.0), if face is .Filming { .. } { PAINTS[0] } else { BLACK }, 1.0)
     for (x, y, r) in EYES { c.erase_dot(area.center().offset(x * 19.0, y * 19.0), r * 19.0 * 1.35) }
+    if face is .Filming { voice } { c.symbol(if voice { "mic.fill" } else { "mic.slash.fill" }, Point { x: 29.0, y: 9.0 }, 12.0, PAINTS[0], 1.0) }
     if face == .Blind {
         let from = Point { x: 3.0, y: 1.5 }
         let to = Point { x: 17.0, y: 16.5 }

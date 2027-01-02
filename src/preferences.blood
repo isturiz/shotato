@@ -113,6 +113,7 @@ pub fn Preferences.open(h: Hearer, s: Settings, spanish: bool) -> Preferences ne
         let c = RECIPE[i]
         let half = COLUMN / 2.0
         recipe.push(checkbox(window, h, recipe_title(c, spanish), c, Rect { x: LEFT_EDGE + (i % 2).to_f64() * half, y: 314.0 + (i / 2).to_f64() * 28.0, w: half, h: 20.0 }))
+        if c == .FilmCount { Desk.set_tip(recipe[i], ns(if spanish { "Sin la cuenta, empieza cuando pulsas ↩ en el panel." } else { "Without the count, it begins when you press ↩ in the panel." })) }
         if c == .FilmMenuBar { Desk.set_tip(recipe[i], ns(if spanish { "El tiempo de la grabación, que Shotato muestra en ella, también saldrá en el vídeo." } else { "The time of the recording, which Shotato shows in it, will be in the video too." })) }
     }
 
